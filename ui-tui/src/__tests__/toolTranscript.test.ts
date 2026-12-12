@@ -19,6 +19,7 @@ vi.hoisted(() => {
 })
 
 import { ToolTrail } from '../components/thinking.js'
+import { liveToolStatus } from '../domain/liveToolStatus.js'
 import { formatToolResult } from '../gatewayClient.js'
 import { buildToolTrailLine, stripAnsi } from '../lib/text.js'
 import { estimatedMsgHeight } from '../lib/virtualHeights.js'
@@ -227,7 +228,79 @@ const renderToString = (element: React.ReactElement): string => {
   return output
 }
 
+describe('live tool stage timing', () => {
+  const stage = {
+    approval_ms: 80_717,
+    elapsed_ms: 80_720,
+    file_written: false,
+    phase: 'execution',
+    receivedAt: 100_000,
+    tool_id: 'b'
+  }
+
+  const bash = { id: 'b', name: 'Bash', stage }
+
+  it('keeps 80.7s of approval separate from the execution timer and its warning threshold', () => {
+    expect(liveToolStatus(bash, 102_600)).toEqual({
+      expand: true,
+      slow: false,
+      text: 'Executing 2.6s · approval 80.7s · total 83.3s'
+    })
+    expect(liveToolStatus(bash, 109_999).slow).toBe(false)
+    expect(liveToolStatus(bash, 110_000).slow).toBe(true)
+    expect(liveToolStatus(bash, 112_800)).toEqual({
+      expand: true,
+      slow: true,
+      text: '! Executing 12.8s · approval 80.7s · total 93.5s'
+    })
+  })
+
+  it('shows a running approval clock without warning or double counting', () => {
+    const first = { ...stage, approval_ms: 0, elapsed_ms: 3, phase: 'approval' }
+
+    expect(liveToolStatus({ ...bash, stage: first }, 180_717)).toEqual({
+      expand: true,
+      slow: false,
+      text: 'Waiting for your approval 80.7s · total 80.7s'
+    })
+    const next = { ...stage, phase: 'approval' }
+
+    expect(liveToolStatus({ ...bash, stage: next }, 112_800).text).toBe(
+      'Waiting for your approval 12.8s · approval sum 93.5s · total 93.5s'
+    )
+  })
+
+  it('keeps fast reads folded and works with older servers missing approval or stage metadata', () => {
+    const read = { id: 'r', name: 'Read' }
+
+    expect(liveToolStatus(read, 100)).toEqual({ expand: false, slow: false, text: 'Running…' })
+    const legacy = { elapsed_ms: 3, file_written: false, phase: 'execution', receivedAt: 100, tool_id: 'r' }
+
+    expect(liveToolStatus({ ...read, stage: legacy }, 107)).toEqual({
+      expand: false,
+      slow: false,
+      text: 'Executing 7ms · total 10ms'
+    })
+  })
+})
+
 describe('ToolTrail rendering', () => {
+  it.each([
+    ['validation', false, 'Validating input', true],
+    ['autofix', true, 'Checking auto-fix', true],
+    ['git', true, 'Checking Git paths', true],
+    ['approval', false, 'Waiting for your approval', false]
+  ] as const)('shows %s in collapsed mode and only warns on slow work', (phase, written, label, slow) => {
+    const stage = { elapsed_ms: 20, file_written: written, phase, receivedAt: Date.now() - 11_000, tool_id: 'w' }
+    const tools = [{ context: 'worker.py', id: 'w', name: 'Write', stage }]
+    const plain = stripAnsi(renderToString(React.createElement(ToolTrail, { t: DEFAULT_THEME, tools })))
+
+    expect(plain).toContain(label)
+    expect(plain).toContain(written ? 'file written' : 'write unconfirmed')
+    expect(plain).toContain('total ')
+    expect(plain.includes(`! ${label}`)).toBe(slow)
+  })
+
   it('renders a 3-line Bash result as three aligned rows under one connector', () => {
     const line = buildToolTrailLine('Bash', 'ls src/', false, 'components\nlib\napp')
 

@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import uuid as _uuid
+from collections import deque
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from dataclasses import replace as _dc_replace
@@ -78,7 +79,9 @@ from src.scheduled_tasks import (
     SessionCronScheduler,
 )
 from src.server.server import AgentHandle
+from src.server.task_trace import TaskTrace, current_task_trace, restore_tool_traces
 from src.utils.abort_controller import AbortController, AbortError
+from src.utils.tool_trace import tool_phase
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +234,8 @@ class _AgentSession:
     # successful non-internal, non-btw turns; /resume seeds it from the
     # restored conversation, /clear zeroes it, /rewind recomputes it.
     _stats_turns: int = 0
+    _tool_traces: deque[dict] = field(default_factory=lambda: deque(maxlen=200))
+    _task_traces: deque[dict] = field(default_factory=lambda: deque(maxlen=50))
     session: Any = None
     system_prompt: Any = "You are a helpful assistant."
     _base_system_prompt: Any = None  # system prompt before the /plan section is composed in
@@ -839,6 +844,21 @@ class _AgentSession:
         if subtype == "cost":
             self._reply(request_id, _cost_snapshot())
             return
+        if subtype == "tool_traces":
+            limit = inner.get("limit")
+            count = min(max(limit, 1), 200) if type(limit) is int else 10
+            tasks = list(self._task_traces)
+            calls = list(self._tool_traces)
+            if inner.get("view") == "tasks":
+                self._reply(request_id, {"tasks": tasks[-count:], "traces": []})
+            elif inner.get("view") == "task":
+                number = inner.get("task_id")
+                selected = tasks[-1:] if number is None else [t for t in tasks if t["task_id"] == number]
+                details = [c for c in calls if c.get("task_id") == selected[0]["task_id"]] if selected else []
+                self._reply(request_id, {"tasks": selected, "traces": details})
+            else:
+                self._reply(request_id, {"tasks": tasks[-1:], "traces": calls[-count:]})
+            return
         if subtype == "compact":
             await self._do_compact(request_id, inner.get("instructions"))
             return
@@ -1151,6 +1171,8 @@ class _AgentSession:
                 # Fresh conversation, fresh odometer (token/cost totals are
                 # process-wide spend and deliberately survive /clear).
                 self._stats_turns = 0
+                self._tool_traces.clear()
+                self._task_traces.clear()
                 # Conversation identity changed — kill any in-flight recap.
                 self._recap_serial += 1
                 # Fresh conversation, fresh review cadence (the donor's
@@ -1743,6 +1765,24 @@ class _AgentSession:
         AgentProgressLine). Wired onto tool_context.agent_progress_emit."""
         self._emit({"type": "agent_progress", "session_id": self.session_id, **ev})
 
+    def _emit_tool_progress(self, event: dict) -> None:
+        """Do not buffer stage events behind the tool_result or feed them to the model."""
+        task = current_task_trace.get()
+        if task is not None and task.task_id is not None:
+            event = {**event, "task_id": task.task_id}
+        if event["phase"] == "finished" and (task is None or task.task_id is not None):
+            if task is not None:
+                event["offset_ms"] = task.record(event)
+            self._tool_traces.append(event)
+        self._emit({"type": "tool_progress", "session_id": self.session_id, **event})
+
+    def _finish_trace(self, task: TaskTrace, status: str, reason: str | None = None) -> int:
+        if task.task_id is None:
+            return task.elapsed()
+        summary = task.summary(status, reason)
+        self._task_traces.append(summary)
+        return summary["duration_ms"]
+
     def _save_session(self) -> None:
         """Persist the conversation to disk so it can be /resume'd. Best-effort,
         called at each turn end."""
@@ -1789,6 +1829,8 @@ class _AgentSession:
                 # recounting the conversation (which can't tell a real prompt
                 # from a persisted notification/hook-context message).
                 "turns": self._stats_turns,
+                "tool_traces": list(self._tool_traces),
+                "task_traces": list(self._task_traces),
             }
             # /goal state rides the session file so --resume restores an
             # ACTIVE goal (CC docs/en/goal §Resume). Snapshot under _lock —
@@ -3385,6 +3427,8 @@ class _AgentSession:
                 "preview": _first_prompt_preview(msgs),
                 "name": f"branch of {base}",
                 "conversation": self.session.conversation.to_dict(),
+                "tool_traces": list(self._tool_traces),
+                "task_traces": list(self._task_traces),
             }
             (d / f"{new_id}.json").write_text(json.dumps(payload), encoding="utf-8")
             self._reply(request_id, {"ok": True, "session_id": new_id})
@@ -3453,6 +3497,18 @@ class _AgentSession:
             data = json.loads(f.read_text(encoding="utf-8"))
             conv = Conversation.from_dict(data.get("conversation", {"messages": []}))
             self.session.conversation = conv
+            traces = data.get("tool_traces")
+            self._tool_traces.clear()
+            self._task_traces.clear()
+            if isinstance(traces, list):
+                self._tool_traces.extend(restore_tool_traces(traces[-200:], conv.messages))
+            task_traces = data.get("task_traces")
+            if isinstance(task_traces, list):
+                self._task_traces.extend(
+                    row for row in task_traces
+                    if isinstance(row, dict) and type(row.get("task_id")) is int
+                    and isinstance(row.get("counts"), dict) and isinstance(row.get("phase_ms"), dict)
+                )
             # Same reasoning as /clear: an image or file attached but never
             # sent belongs to the conversation being switched away from.
             # Carrying it over would attach it to the first prompt of the
@@ -3973,11 +4029,12 @@ class _AgentSession:
             except Exception:  # noqa: BLE001 — degrade to the generic box
                 logger.debug("[agent-server] plan payload failed", exc_info=True)
         signal = getattr(request, "abort_signal", None)
-        status, reply = self._round_trip(
-            wire_request,
-            self.config.permission_timeout_s,
-            **({"abort_signal": signal} if signal is not None else {}),
-        )
+        with tool_phase("approval"):
+            status, reply = self._round_trip(
+                wire_request,
+                self.config.permission_timeout_s,
+                **({"abort_signal": signal} if signal is not None else {}),
+            )
 
         if status == "closed":
             return PermissionAskReply(behavior="deny", message="session closed")
@@ -5689,7 +5746,10 @@ class _AgentSession:
             self.session.conversation.add_user_message(
                 f"<system-reminder>\n{_ctx}\n</system-reminder>"
             )
-        start = time.monotonic()
+        # Unlike the turns odometer, trace numbers include errors and do not
+        # roll back on /rewind: execution history describes actual attempts.
+        next_id = self._task_traces[-1]["task_id"] + 1 if self._task_traces else 1
+        task = TaskTrace(None if btw or internal else next_id)
 
         def on_text_chunk(chunk: str) -> None:
             self._emit({
@@ -5751,6 +5811,7 @@ class _AgentSession:
         # config is rebuilt per turn so it always carries the CURRENT
         # provider/model and read-file fingerprints.
         pipeline_config = self._build_turn_pipeline_config(turn_provider)
+        trace_token = current_task_trace.set(task)
         try:
             # Coordinator mode: the MAIN loop runs on the filtered view
             # (Agent/SendMessage/TaskStop/StructuredOutput + PR-activity MCP);
@@ -5806,7 +5867,7 @@ class _AgentSession:
                 self.session_id,
                 permission_mode=_current_mode(self.tool_context, self.config.permission_mode), subtype="cancelled", num_turns=0,
                 result="", is_error=False,
-                duration_ms=int((time.monotonic() - start) * 1000),
+                duration_ms=self._finish_trace(task, "cancelled"),
                 session_turns=self._stats_turns,
             ))
             return {"subtype": "cancelled", "response_text": ""}
@@ -5816,11 +5877,12 @@ class _AgentSession:
                 self.session_id,
                 permission_mode=_current_mode(self.tool_context, self.config.permission_mode), subtype="error", num_turns=0,
                 result=str(exc), is_error=True, error=str(exc),
-                duration_ms=int((time.monotonic() - start) * 1000),
+                duration_ms=self._finish_trace(task, "error"),
                 session_turns=self._stats_turns,
             ))
             return {"subtype": "error", "response_text": ""}
         finally:
+            current_task_trace.reset(trace_token)
             with self._lock:
                 self._current_abort = None
                 self._turn_input = None
@@ -5888,7 +5950,7 @@ class _AgentSession:
             result=result.response_text,
             is_error=_is_error,
             usage=_usage,
-            duration_ms=int((time.monotonic() - start) * 1000),
+            duration_ms=self._finish_trace(task, _subtype, _stop),
             total_cost_usd=_cost,
             session_turns=self._stats_turns,
         ))
@@ -6703,6 +6765,7 @@ def _build_runtime(sess: _AgentSession, perm_mode: str | None) -> None:
         sess.provider_name = provider_name
         sess.tool_context = tool_context
         tool_context.agent_progress_emit = sess._emit_agent_progress  # stream subagent progress
+        tool_context.tool_progress_emit = sess._emit_tool_progress
         # Plan-mode port: mid-turn mode flips (plan-approval setMode,
         # EnterPlanMode/ExitPlanMode) push the new mode to the TUI footer.
         tool_context.on_permission_mode_change = sess._notify_permission_mode
@@ -7019,6 +7082,7 @@ def _cost_snapshot() -> dict:
             get_total_duration,
             get_total_lines_added,
             get_total_lines_removed,
+            get_total_tool_duration,
             has_unknown_model_cost,
         )
 
@@ -7029,6 +7093,7 @@ def _cost_snapshot() -> dict:
             return {
                 "total_cost_usd": get_total_cost_usd(),
                 "total_api_duration_ms": int(get_total_api_duration()),
+                "total_tool_duration_ms": get_total_tool_duration(),
                 "total_duration_ms": get_total_duration(),
                 "total_lines_added": get_total_lines_added(),
                 "total_lines_removed": get_total_lines_removed(),

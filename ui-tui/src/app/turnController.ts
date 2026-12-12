@@ -5,7 +5,7 @@ import {
   STREAM_SCROLL_BATCH_MS,
   STREAM_TYPING_BATCH_MS
 } from '../config/timing.js'
-import type { SessionInterruptResponse, StructuredDiffPayload, SubagentEventPayload } from '../gatewayTypes.js'
+import type { SessionInterruptResponse, StructuredDiffPayload, SubagentEventPayload, ToolStage } from '../gatewayTypes.js'
 import { ensureHighlighter } from '../lib/colorDiff.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
@@ -1034,6 +1034,18 @@ class TurnController {
       tools: this.activeTools,
       turnTrail: this.turnTools
     })
+  }
+
+  recordToolStage(stage: ToolStage) {
+    if (this.interrupted || !this.activeTools.some(tool => tool.id === stage.tool_id)) {
+      return
+    }
+
+    const receivedAt = Date.now()
+    this.activeTools = this.activeTools.map(tool =>
+      tool.id === stage.tool_id ? { ...tool, stage: { ...stage, receivedAt } } : tool
+    )
+    patchTurnState({ lastDeltaAt: receivedAt, tools: this.activeTools })
   }
 
   recordToolProgress(toolName: string, preview: string) {

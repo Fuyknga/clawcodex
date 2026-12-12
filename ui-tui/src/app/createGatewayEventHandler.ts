@@ -756,6 +756,10 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
         return
 
+      case 'tool.stage':
+        turnController.recordToolStage(ev.payload)
+
+        return
       case 'tool.start':
         turnController.recordTodos(ev.payload.todos)
         turnController.recordToolStart(

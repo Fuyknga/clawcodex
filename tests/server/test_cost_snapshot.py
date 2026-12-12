@@ -16,6 +16,7 @@ import pytest
 
 from src.bootstrap.state import (
     ModelUsage,
+    add_to_tool_duration,
     add_to_total_duration_state,
     add_to_total_lines_changed,
     get_total_lines_added,
@@ -56,10 +57,12 @@ class TestCostSnapshot:
             },
         )
         add_to_total_duration_state(1234, 1200)
+        add_to_tool_duration(45)
         add_to_total_lines_changed(10, 2)
 
         snap = _cost_snapshot()
         assert snap["total_api_duration_ms"] == 1234
+        assert snap["total_tool_duration_ms"] == 45
         assert snap["total_lines_added"] == 10
         assert snap["total_lines_removed"] == 2
         mu = snap["model_usage"]["deepseek-chat"]

@@ -840,6 +840,7 @@ const SLASHES: ReadonlyArray<{ desc: string; hint?: string; name: string }> = [
   { desc: 'Compact the conversation to save context', name: '/compact' },
   { desc: 'Show context-window usage', name: '/context' },
   { desc: 'Show the total cost and duration of the current session', name: '/cost' },
+  { desc: 'Inspect task timing, tool calls and failures', name: '/trace' },
   { desc: 'Toggle Bash-output token compression (RTK-style)', hint: '[on|off|status]', name: '/eco' },
   // Local-registry command (slash/commands/session.ts) — listed here so it
   // reaches the completion menu; per the shadowing note above it carries no
@@ -1353,6 +1354,16 @@ export class GatewayClient extends EventEmitter {
         // One agent-server session, so no other live sessions to switch to.
         // Resolved locally: the switcher polls this every 1.5 s.
         return Promise.resolve({ sessions: [] } as T)
+      case 'session.tool_traces':
+        return this.readyPromise
+          .then(() => this.controlQuery('tool_traces', { limit: p.limit, task_id: p.task_id, view: p.view }))
+          .then(r => {
+            if (!r || typeof r !== 'object' || !('traces' in r) || !Array.isArray(r.traces)) {
+              throw new Error('Tool trace history unavailable')
+            }
+
+            return r as T
+          })
       case 'session.list': {
         // The resumable history: this workspace's saved sessions, newest
         // first, without the live one (the backend drops its own id).
@@ -2662,6 +2673,27 @@ export class GatewayClient extends EventEmitter {
               this.toolInputs.delete(String(b.tool_use_id))
             }
           }
+        }
+
+        break
+      }
+
+      case 'tool_progress': {
+        const id = String(msg.tool_use_id ?? '')
+
+        // Ignore orphaned (e.g. cancelled or nested agent) events. Only the
+        // original tool_result may settle a call and render its output.
+        if (this.toolInputs.has(id) && typeof msg.phase === 'string') {
+          this.publish({
+            payload: {
+              ...(Number.isFinite(msg.approval_ms) ? { approval_ms: Math.max(0, msg.approval_ms) } : {}),
+              elapsed_ms: Math.max(0, Number(msg.elapsed_ms) || 0),
+              file_written: msg.file_written === true,
+              phase: msg.phase,
+              tool_id: id
+            },
+            type: 'tool.stage'
+          })
         }
 
         break

@@ -4,6 +4,7 @@ import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.
 import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
 import { HOTKEYS } from '../../../content/hotkeys.js'
 import { isSectionName, nextDetailsMode, parseDetailsMode, SECTION_NAMES } from '../../../domain/details.js'
+import { formatTraceHistory, parseTraceQuery } from '../../../domain/toolTrace.js'
 import type {
   ConfigGetValueResponse,
   ConfigSetResponse,
@@ -11,7 +12,8 @@ import type {
   SessionStatusResponse,
   SessionSteerResponse,
   SessionTitleResponse,
-  SessionUndoResponse
+  SessionUndoResponse,
+  TraceHistory
 } from '../../../gatewayTypes.js'
 import { writeClipboardText } from '../../../lib/clipboard.js'
 import { writeOsc52Clipboard } from '../../../lib/osc52.js'
@@ -106,7 +108,10 @@ export const coreCommands: SlashCommand[] = [
               '/details <section> [hidden|collapsed|expanded|reset]',
               'override one section (thinking/tools/subagents/activity)'
             ],
-            ['/fortune [random|daily]', 'show a random or daily local fortune']
+            ['/fortune [random|daily]', 'show a random or daily local fortune'],
+            ['/trace [<count>]', 'inspect recent tool calls, approvals and failures'],
+            ['/trace tasks', 'list recent tasks and their numbers'],
+            ['/trace task [<number>]', 'show the latest or selected task timeline']
           ],
           title: 'TUI'
         },
@@ -491,6 +496,28 @@ export const coreCommands: SlashCommand[] = [
             ctx.transcript.sys(`terminal setup failed: ${String(error)}`)
           }
         })
+    }
+  },
+
+  {
+    argumentHint: '[<count>|tasks|task [<number>]]',
+    help: 'inspect task timing, failures, approvals and recent tool calls',
+    name: 'trace',
+    run: (arg, ctx) => {
+      const query = parseTraceQuery(arg)
+
+      if (!query) {
+        return ctx.transcript.sys('Usage: /trace [count] · /trace tasks · /trace task [number]')
+      }
+
+      ctx.gateway
+        .rpc<TraceHistory>('session.tool_traces', query)
+        .then(
+          ctx.guarded<TraceHistory>(history => {
+            ctx.transcript.page(formatTraceHistory(history, query), 'Tool traces')
+          })
+        )
+        .catch(ctx.guardedErr)
     }
   },
 

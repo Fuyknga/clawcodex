@@ -18,6 +18,7 @@ from ..diff_utils import (
 from .read import _backfill_read_edit_path  # shared file_path expander
 from ..errors import ToolInputError
 from ..protocol import ToolResult
+from src.utils.tool_trace import mark_file_written
 from src.permissions.types import (
     PermissionPassthroughResult,
     PermissionResult,
@@ -242,6 +243,7 @@ def _edit_call(tool_input: dict[str, Any], context: ToolContext) -> ToolResult:
             raise ToolInputError("old_string is empty but file already exists -- use non-empty old_string to edit")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(new_string, encoding="utf-8")
+        mark_file_written()
         context.mark_file_read(path)
         # The original's edit-create counts the real '' -> content patch
         # (FileEditTool.ts:534 -> getPatchForEdit -> countLinesChanged),
@@ -317,6 +319,7 @@ def _edit_call(tool_input: dict[str, Any], context: ToolContext) -> ToolResult:
     updated = _apply_edit(original, actual_old, new_string, replace_all)
 
     path.write_text(updated, encoding="utf-8")
+    mark_file_written()
     context.mark_file_read(path)
 
     before_lines = convert_leading_tabs_to_spaces(original).splitlines(keepends=True)

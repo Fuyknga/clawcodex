@@ -4,6 +4,7 @@ import spinners, { type BrailleSpinnerName } from 'unicode-animations'
 
 import { THINKING_COT_MAX } from '../config/limits.js'
 import { sectionMode } from '../domain/details.js'
+import { liveToolStatus } from '../domain/liveToolStatus.js'
 import { briefClauses, type BriefCounts, briefRuns, countBriefTools } from '../domain/toolBrief.js'
 import {
   buildSubagentTree,
@@ -726,6 +727,7 @@ interface Group {
   details: DetailRow[]
   // Failed tool — paints the bullet error-red (name row stays text-colored).
   error?: boolean
+  expandLive?: boolean
   key: string
   label: string
   // Live (still-running) tool — its content carries the spinner, so the flat
@@ -928,15 +930,22 @@ export const ToolTrail = memo(function ToolTrail({
     }
 
     const label = formatToolCall(tool.name, tool.context || '')
+    const status = liveToolStatus(tool, now)
 
     groups.push({
       color: t.color.text,
+      expandLive: status.expand,
       key: tool.id,
       label,
       live: true,
-      // CC parity: a running tool shows a dim "Running…" result row; the
-      // bullet itself blinks (rendered in the flat pass below).
-      details: [{ color: t.color.muted, content: 'Running…', dimColor: true, key: `${tool.id}-run` }],
+      details: [
+        {
+          color: status.slow ? t.color.warn : t.color.muted,
+          content: status.text,
+          dimColor: !status.slow,
+          key: `${tool.id}-run`
+        }
+      ],
       content: label
     })
   }
@@ -1198,7 +1207,7 @@ export const ToolTrail = memo(function ToolTrail({
           : briefRuns(
               groups,
               group => group.label,
-              group => Boolean(group.error)
+              group => Boolean(group.error || group.expandLive)
             ).map((run, index) =>
               run.kind === 'flat' ? (
                 <Box flexDirection="column" key={`run-${index}`}>

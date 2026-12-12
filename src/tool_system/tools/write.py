@@ -8,6 +8,7 @@ from ..build_tool import Tool, ValidationResult, build_tool
 from ..context import ToolContext
 from ..errors import ToolInputError, ToolPermissionError
 from ..protocol import ToolResult
+from src.utils.tool_trace import mark_file_written
 from ..diff_utils import (
     convert_leading_tabs_to_spaces,
     record_patch_line_totals,
@@ -244,6 +245,7 @@ def _write_call(tool_input: dict[str, Any], context: ToolContext) -> ToolResult:
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
+    mark_file_written()
     context.mark_file_read(path)
     before_lines = convert_leading_tabs_to_spaces(original_file or "").splitlines(keepends=True)
     after_lines = convert_leading_tabs_to_spaces(content).splitlines(keepends=True)

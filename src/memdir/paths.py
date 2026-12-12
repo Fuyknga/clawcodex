@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import unicodedata
 from datetime import date as _date
 from pathlib import Path
@@ -202,22 +201,10 @@ def find_canonical_git_root(start: str | os.PathLike[str] | None = None) -> str 
        fall back.
     """
     cwd = str(start) if start else None
-    try:
-        from src.utils.shell_platform import find_git
+    from src.utils.shell_platform import git_rev_parse_path
 
-        result = subprocess.run(
-            [find_git(), "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            cwd=cwd,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            return None
-        common = result.stdout.strip()
-        if not common:
-            return None
-    except (subprocess.SubprocessError, OSError, FileNotFoundError):
+    common = git_rev_parse_path("--git-common-dir", cwd)
+    if not common:
         return None
 
     common_path = Path(common)

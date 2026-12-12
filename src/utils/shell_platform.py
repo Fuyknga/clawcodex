@@ -38,6 +38,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 __all__ = [
@@ -328,3 +329,21 @@ def find_git() -> str:
     # before (their own error handling reports "git not found").
     _git_path = "git"
     return _git_path
+
+
+def git_rev_parse_path(option: str, cwd: str | os.PathLike[str] | None) -> str | None:
+    """Read a Git path without waiting for pipe EOF from a descendant on Windows."""
+    from src.utils.tool_trace import tool_phase
+
+    try:
+        with tool_phase("git"), tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output:
+            result = subprocess.run(
+                [find_git(), "rev-parse", option], cwd=cwd, timeout=5,
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+            )
+            if result.returncode == 0:
+                output.seek(0)
+                return output.read().strip() or None
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    return None
