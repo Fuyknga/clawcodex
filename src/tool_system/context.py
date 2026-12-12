@@ -208,6 +208,8 @@ class ToolContext:
     # agent-server (forwards an ``agent_progress`` message to the client); SDK /
     # REPL / unit-test paths leave it ``None`` and emit nothing.
     agent_progress_emit: Callable[[dict[str, Any]], None] | None = None
+    # Stage changes go directly to the UI, outside the model's message list.
+    tool_progress_emit: Callable[[dict[str, Any]], None] | None = None
     # Mirrors TS Tool.ts:231
     # ``setHasInterruptibleToolInProgress?: (v: boolean) => void``.
     # Optional callback wired only in interactive (REPL/TUI) contexts; SDK

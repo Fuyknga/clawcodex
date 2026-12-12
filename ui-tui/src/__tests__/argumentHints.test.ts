@@ -39,6 +39,7 @@ describe('ghostArgumentHint', () => {
   const catalog = { '/effort': '[minimal|low|medium|high|auto|ultracode]' }
 
   it('fires on exactly one trailing space after a known command', () => {
+    expect(ghostArgumentHint('/trace ', null)).toBe('[<count>|tasks|task [<number>]]')
     expect(ghostArgumentHint('/skills ', null)).toBe('[list | inspect <name> | search <query>]')
     expect(ghostArgumentHint('/effort ', catalog)).toBe('[minimal|low|medium|high|auto|ultracode]')
   })

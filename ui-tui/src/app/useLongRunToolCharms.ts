@@ -44,7 +44,7 @@ export function useLongRunToolCharms() {
       }
 
       for (const tool of tools) {
-        if (!tool.startedAt || now - tool.startedAt < DELAY_MS) {
+        if (tool.stage || !tool.startedAt || now - tool.startedAt < DELAY_MS) {
           continue
         }
 

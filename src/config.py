@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -50,14 +49,11 @@ def _find_git_root(cwd: str | Path | None = None) -> Path | None:
     """Find the git root directory starting from *cwd*."""
     start = Path(cwd) if cwd else Path.cwd()
     try:
-        from src.utils.shell_platform import find_git
+        from src.utils.shell_platform import git_rev_parse_path
 
-        result = subprocess.run(
-            [find_git(), "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, cwd=str(start), timeout=5,
-        )
-        if result.returncode == 0:
-            return Path(result.stdout.strip())
+        root = git_rev_parse_path("--show-toplevel", start)
+        if root:
+            return Path(root)
     except Exception:
         pass
     return None

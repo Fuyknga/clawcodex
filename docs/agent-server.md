@@ -108,15 +108,51 @@ unchanged is a Phase-3 verification item (see proposal §11 Q6).
 
 ## Wire protocol (v0.1.0)
 
-NDJSON, one JSON object per line. `system/init` carries `protocol_version`;
-clients refuse a mismatched major.
+UTF-8 NDJSON, one JSON object per line. The stdio transport reads UTF-8
+directly from the pipe even when the host has a different default encoding.
+An invalid UTF-8 frame is discarded without ending the session.
+`system/init` carries `protocol_version`. Clients refuse mismatched major versions.
 
 - **server → client:** `system/init` (model, tools+schemas, permission_mode,
   protocol_version), `stream_event` (token deltas), `assistant`, `user`
-  (tool results), `result` (usage/num_turns), `control_request{can_use_tool}`.
+  (tool results), `tool_progress` (live tool stages), `result` (usage/num_turns),
+  `control_request{can_use_tool}`.
 - **client → server:** `user` (prompt), `control_response` (permission reply),
   `control_request{interrupt | set_permission_mode | set_model | set_provider |
-  set_effort | get_settings | get_context_usage}`.
+  set_effort | get_settings | get_context_usage | tool_traces}`.
+
+The TUI shows the current stage of a tool call. A `tool_progress` event carries
+`tool_use_id`, `tool_name`, `phase`, `elapsed_ms`, `approval_ms` (completed waits),
+`file_written` and, for tracked user turns, a session-local `task_id`.
+The terminal `finished` event adds `status`, `failed_phase`, `phase_ms`,
+`execution_ms`, `finished_at` (Unix seconds), an optional short `target`
+and, when tracked, `offset_ms` (call start relative to task start).
+Only a tool result completes the original request. Clients can ignore progress.
+
+`phase_ms` partitions the elapsed time, including approval waits and Git
+path lookups. `execution_ms` measures the tool call itself, including any
+lookups inside that call. It is null when execution never started. Parallel
+calls are timed separately, so their sum can exceed wall time. Task summaries
+report `duration_ms`, the union of tool intervals in `tool_wall_ms`, summed
+`execution_ms` and `phase_ms`, `counts` by tool outcome, `longest_call`,
+`task_id`, `status` and `stop_reason`. A successful turn can contain failed
+calls. It does not certify the user's acceptance criteria.
+
+The `tool_traces` control returns arrays named `tasks` and `traces`.
+
+| Request | Response |
+| --- | --- |
+| Default, optional `limit` (10 by default) | Latest task summary and recent calls across tasks in completion order |
+| `view: "tasks"`, optional `limit` | Recent summaries in ascending task order, no calls |
+| `view: "task"`, optional integer `task_id` | Selected or latest summary and all retained calls for it, empty arrays if absent |
+
+The TUI uses `/trace`, `/trace tasks` and `/trace task [number]` respectively.
+The session keeps the latest 200 calls and 50 task summaries. They are
+persisted on normal session saves. A cancelled or failed turn may only be
+available in memory until the next save. Old sessions can have ungrouped calls.
+Trace metadata omits raw arguments, output and error text. A target can be a
+filtered basename or a known command label. Conversation messages retain
+their usual payloads. See the [usage guide](tool-tracing-zh.md).
 
 `set_model`, `set_provider` and `set_effort` take an optional `persist`
 (default `true`): the pick is also saved as the user's default for new

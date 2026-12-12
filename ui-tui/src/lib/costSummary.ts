@@ -137,6 +137,9 @@ function formatModelUsage(modelUsage: CostSnapshot['model_usage']): string {
 export function formatTotalCost(s: CostSnapshot): string {
   const added = s.total_lines_added ?? 0
   const removed = s.total_lines_removed ?? 0
+  const tools = s.total_tool_duration_ms
+  const toolTime =
+    tools === undefined ? '' : `Tool execution (sum):  ${tools < 1000 ? tools + 'ms' : (tools / 1000).toFixed(2) + 's'}\n`
 
   const costDisplay =
     formatCost(s.total_cost_usd ?? 0) +
@@ -145,6 +148,7 @@ export function formatTotalCost(s: CostSnapshot): string {
   return (
     `Total cost:            ${costDisplay}\n` +
     `Total duration (API):  ${formatDuration(s.total_api_duration_ms ?? 0)}\n` +
+    toolTime +
     `Total duration (wall): ${formatDuration(s.total_duration_ms ?? 0)}\n` +
     `Total code changes:    ${added} ${added === 1 ? 'line' : 'lines'} added, ` +
     `${removed} ${removed === 1 ? 'line' : 'lines'} removed\n` +

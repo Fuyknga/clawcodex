@@ -297,6 +297,41 @@ describe('GatewayClient NDJSON adapter', () => {
     proc.line({ response: { request_id: req.request_id, response }, type: 'control_response' })
   }
 
+  it('delivers only active tool stages and preserves the normal completion', async () => {
+    const stage = { elapsed_ms: 50, file_written: true, phase: 'autofix', tool_use_id: 'w1', type: 'tool_progress' }
+
+    proc.line(toolUse('w1', 'Write', { file_path: '/ws/example.txt' }))
+    proc.line(stage)
+    proc.line(toolResult('w1', 'ok'))
+    proc.line(stage)
+    await vi.waitFor(() => expect(last('tool.complete')).toBeTruthy())
+    expect(events.filter(e => e.type === 'tool.stage')).toEqual([
+      { payload: { elapsed_ms: 50, file_written: true, phase: 'autofix', tool_id: 'w1' }, type: 'tool.stage' }
+    ])
+  })
+
+  it('fetches recent timings over the session control channel', async () => {
+    proc.line(INIT)
+    const p = gw.request('session.tool_traces', { limit: 3 })
+    await replyToControl('tool_traces', { traces: [] })
+    await expect(p).resolves.toEqual({ traces: [] })
+    expect(seen.find(f => f.request?.subtype === 'tool_traces').request.limit).toBe(3)
+  })
+
+  it('passes task selection and prior approval time through the gateway', async () => {
+    proc.line(INIT)
+    const request = gw.request('session.tool_traces', { limit: 200, task_id: 2, view: 'task' })
+    await replyToControl('tool_traces', { tasks: [], traces: [] })
+    await expect(request).resolves.toMatchObject({ tasks: [] })
+    expect(seen.find(f => f.request?.subtype === 'tool_traces').request).toMatchObject({
+      limit: 200, task_id: 2, view: 'task'
+    })
+
+    proc.line(toolUse('b', 'Bash', { command: 'pytest' }))
+    proc.line({ approval_ms: 80717, elapsed_ms: 80720, phase: 'execution', tool_use_id: 'b', type: 'tool_progress' })
+    await vi.waitFor(() => expect(last('tool.stage')?.payload.approval_ms).toBe(80717))
+  })
+
   // ── resume picker ──────────────────────────────────────────────────────────
   // session.list and session.resume used to resolve locally, so /resume showed
   // "0 resumable" in every workspace and a picked row left the old
@@ -1037,6 +1072,16 @@ describe('GatewayClient NDJSON adapter', () => {
     await replyToControl('list_workflow_commands', { commands: [], ok: true })
     const r = await p
     expect(r.items.map(i => i.text)).toContain('/exit')
+  })
+
+  it('offers /trace on the first slash page and when typing /t or /tr', async () => {
+    const menu = (text: string) => gw.request<{ items: Array<{ text: string }> }>('complete.slash', { text })
+    const first = menu('/')
+    await replyToControl('list_workflow_commands', { commands: [], ok: true })
+
+    expect((await first).items.slice(0, 16).map(i => i.text)).toContain('/trace')
+    expect((await menu('/t')).items.map(i => i.text)).toEqual(expect.arrayContaining(['/thinking', '/trace']))
+    expect((await menu('/tr')).items.map(i => i.text)).toEqual(['/trace'])
   })
 
   it('lists /skills in the slash-completion menu (user-reported: /skills missing)', async () => {

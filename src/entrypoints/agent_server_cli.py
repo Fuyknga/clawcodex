@@ -358,11 +358,9 @@ async def _serve_stdio(workspace: str, agent_config: AgentServerConfig) -> int:
 
     loop = asyncio.get_running_loop()
     out = sys.stdout
-    # Windows text-mode stdout translates "\n" → "\r\n". The Ink client's
-    # readline tolerates it, but the frames are a protocol, not console text —
-    # pin newline handling so every platform emits identical bytes.
+    # The TUI uses UTF-8 NDJSON on both pipes, independent of console locale.
     try:
-        out.reconfigure(newline="\n")
+        out.reconfigure(encoding="utf-8", errors="strict", newline="\n")
     except (AttributeError, OSError, ValueError):  # pragma: no cover - non-file stdout
         pass
 
@@ -385,12 +383,21 @@ async def _serve_stdio(workspace: str, agent_config: AgentServerConfig) -> int:
 
     def _read_stdin() -> None:
         try:
-            for raw in sys.stdin:
+            # Windows may decode redirected stdin as GBK with surrogateescape.
+            # Read the wire bytes first so a UTF-8 prompt reaches the model
+            # unchanged. StringIO and other text-only streams are already decoded.
+            for raw in getattr(sys.stdin, "buffer", sys.stdin):
                 line = raw.strip()
                 if not line:
                     continue
                 try:
+                    if isinstance(line, bytes):
+                        line = line.decode("utf-8")
                     parsed = json.loads(line)
+                except UnicodeDecodeError:
+                    # Discard just this frame, without logging prompt contents.
+                    logger.warning("Ignoring non-UTF-8 agent-server stdin frame")
+                    continue
                 except json.JSONDecodeError:
                     continue
                 if isinstance(parsed, dict):

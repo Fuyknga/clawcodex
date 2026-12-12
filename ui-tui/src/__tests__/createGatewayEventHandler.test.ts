@@ -222,6 +222,20 @@ describe('createGatewayEventHandler', () => {
     expect(getTurnState().todos).toEqual([])
   })
 
+  it('tracks two simultaneous reads by ID and ignores late stage updates', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    const payload = { elapsed_ms: 7, file_written: false, phase: 'execution', tool_id: 'b' }
+
+    onEvent({ payload: { name: 'Read', tool_id: 'a' }, type: 'tool.start' })
+    onEvent({ payload: { name: 'Read', tool_id: 'b' }, type: 'tool.start' })
+    onEvent({ payload, type: 'tool.stage' })
+    expect(getTurnState().tools.map(t => t.stage?.phase)).toEqual([undefined, 'execution'])
+    onEvent({ payload: { tool_id: 'b' }, type: 'tool.complete' })
+    onEvent({ payload, type: 'tool.stage' })
+    expect(getTurnState().tools.map(t => t.stage?.phase)).toEqual([undefined])
+    onEvent({ payload: { tool_id: 'a' }, type: 'tool.complete' })
+  })
+
   it('persists completed tool rows when message.complete lands immediately after tool.complete', () => {
     const appended: Msg[] = []
 

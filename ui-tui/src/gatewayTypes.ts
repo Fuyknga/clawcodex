@@ -1,5 +1,44 @@
 import type { SessionInfo, SlashCategory, SubagentStatus, Usage } from './types.js'
 
+export interface ToolStage {
+  approval_ms?: number
+  elapsed_ms: number
+  file_written: boolean
+  phase: string
+  tool_id: string
+}
+
+export interface ToolTrace {
+  elapsed_ms: number
+  execution_ms: null | number
+  failed_phase?: null | string
+  file_written: boolean
+  offset_ms?: number
+  phase_ms: Record<string, number>
+  status: string
+  target?: string
+  task_id?: number
+  tool_name: string
+  tool_use_id: string
+}
+
+export interface TaskTrace {
+  counts: Record<string, number>
+  duration_ms: number
+  execution_ms: number
+  longest_call?: null | Pick<ToolTrace, 'elapsed_ms' | 'target' | 'tool_name'>
+  phase_ms: Record<string, number>
+  status: string
+  stop_reason?: null | string
+  task_id: number
+  tool_wall_ms: number
+}
+
+export interface TraceHistory {
+  tasks?: TaskTrace[]
+  traces: ToolTrace[]
+}
+
 export interface GatewaySkin {
   banner_hero?: string
   banner_logo?: string
@@ -398,6 +437,7 @@ export interface CostSnapshot {
   total_duration_ms?: number
   total_lines_added?: number
   total_lines_removed?: number
+  total_tool_duration_ms?: number
 }
 
 export interface SessionUsageResponse {
@@ -836,6 +876,7 @@ export type GatewayEvent =
       type: 'reasoning.delta' | 'reasoning.available'
     }
   | { payload: { name?: string; preview?: string }; session_id?: string; type: 'tool.progress' }
+  | { payload: ToolStage; session_id?: string; type: 'tool.stage' }
   | { payload: { name?: string }; session_id?: string; type: 'tool.generating' }
   | {
       payload: { args_text?: string; context?: string; name?: string; tool_id: string; todos?: unknown[] }

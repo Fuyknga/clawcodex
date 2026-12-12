@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Callable
 
@@ -23,6 +22,7 @@ from src.types.messages import (
     create_user_message,
 )
 from src.utils.abort_controller import AbortError
+from src.utils.tool_trace import ToolTrace, trace_target
 
 if TYPE_CHECKING:
     from src.tool_system.build_tool import Tool, Tools
@@ -165,14 +165,12 @@ async def _streamed_check_permissions_and_call_tool(
     can_use_tool: Any,
     assistant_message: AssistantMessage,
 ) -> AsyncGenerator[MessageUpdateLazy, None]:
-    results = await _check_permissions_and_call_tool(
-        tool,
-        tool_use_id,
-        tool_input,
-        tool_use_context,
-        can_use_tool,
-        assistant_message,
-    )
+    trace = ToolTrace(tool_use_id, tool.name, getattr(tool_use_context, "tool_progress_emit", None))
+    trace.target = trace_target(tool.name, tool_input)
+    with trace.track():
+        results = await _check_permissions_and_call_tool(
+            tool, tool_use_id, tool_input, tool_use_context, can_use_tool, assistant_message, trace,
+        )
     for result in results:
         yield result
 
@@ -184,6 +182,7 @@ async def _check_permissions_and_call_tool(
     tool_use_context: ToolContext,
     can_use_tool: Any,
     assistant_message: AssistantMessage,
+    trace: ToolTrace,
 ) -> list[MessageUpdateLazy]:
     resulting_messages: list[MessageUpdateLazy] = []
     processed_input = tool_input
@@ -275,6 +274,7 @@ async def _check_permissions_and_call_tool(
     stop_reason: str | None = None
     hook_permission_result = None
 
+    trace.enter("pre_hooks")
     try:
         from src.services.tool_execution.tool_hooks import run_pre_tool_use_hooks
 
@@ -311,6 +311,7 @@ async def _check_permissions_and_call_tool(
             elif result_type == "stopReason":
                 stop_reason = result.get("stopReason") if isinstance(result, dict) else getattr(result, "stop_reason", None)
             elif result_type == "stop":
+                trace.status = "blocked"
                 resulting_messages.append(MessageUpdateLazy(
                     message=create_user_message(
                         content=[_create_tool_result_stop(tool_use_id)],
@@ -321,6 +322,7 @@ async def _check_permissions_and_call_tool(
     except Exception as e:
         logger.debug("Pre-tool hook error: %s", e)
 
+    trace.enter("permission")
     permission_decision = await _resolve_permission(
         hook_permission_result,
         tool,
@@ -332,6 +334,7 @@ async def _check_permissions_and_call_tool(
     )
 
     if permission_decision.get("behavior") != "allow":
+        trace.status = "cancelled" if _is_user_cancelled_abort(tool_use_context) else "denied"
         error_message = permission_decision.get("message", "Permission denied")
         if should_prevent_continuation and not error_message:
             error_message = f"Execution stopped by PreToolUse hook{': ' + stop_reason if stop_reason else ''}"
@@ -353,11 +356,7 @@ async def _check_permissions_and_call_tool(
     if updated_input is not None:
         processed_input = updated_input
 
-    start_time = time.monotonic()
-
     try:
-        from src.tool_system.context import ToolContext as TC
-
         call_context = tool_use_context
         call_context.tool_use_id = tool_use_id
         call_context.user_modified = permission_decision.get("userModified", False)
@@ -385,7 +384,10 @@ async def _check_permissions_and_call_tool(
         elif processed_input is not backfilled_clone:
             call_input = processed_input
 
-        result = await _call_tool(tool, call_input, call_context)
+        # Hooks or a permission reply may have redirected the actual call.
+        trace.target = trace_target(tool.name, call_input)
+        with trace.executing():
+            result = await _call_tool(tool, call_input, call_context)
 
         # Post-tool override: a tool that observed the abort and returned
         # (e.g. bash's interrupted payload) reads as a generic failure;
@@ -393,12 +395,14 @@ async def _check_permissions_and_call_tool(
         # rejected" signal. Mirrors TS StreamingToolExecutor.ts:332-345;
         # ported from the retired slim lane (ch07 unification).
         if _is_user_cancelled_abort(tool_use_context):
+            trace.status = "cancelled"
             resulting_messages.append(MessageUpdateLazy(
                 message=_build_user_cancelled_message(tool_use_id),
             ))
             return resulting_messages
 
-        duration_ms = int((time.monotonic() - start_time) * 1000)
+        if getattr(result, "is_error", False):
+            trace.failed_phase = "execution"
 
         # Step 11 — Result Budgeting. Per-tool max_result_size_chars is
         # honored here: empty content is replaced with a "(<tool> completed
@@ -468,6 +472,7 @@ async def _check_permissions_and_call_tool(
             ) if result.context_modifier else None,
         ))
 
+        trace.enter("post_hooks")
         try:
             from src.services.tool_execution.tool_hooks import run_post_tool_use_hooks
 
@@ -488,6 +493,8 @@ async def _check_permissions_and_call_tool(
         # SERVICES-2 autoFix — a SIBLING of the PostToolUse hooks (run_post_tool_use_hooks
         # early-returns when no user hook is configured; autoFix must run
         # regardless, gated only on the settings.autoFix opt-in).
+        if tool.name in ("Write", "Edit"):
+            trace.enter("autofix")
         try:
             from src.services.autofix.step import run_auto_fix_step
 
@@ -515,9 +522,11 @@ async def _check_permissions_and_call_tool(
                 }),
             ))
 
+        trace.status = "error" if result_block_obj.is_error else "success"
         return resulting_messages
 
     except AbortError as abort_err:
+        trace.status = "cancelled"
         # Two contracts at once (ported from the retired slim lane;
         # pinned by tests/test_esc_reject_message_dispatch.py and
         # test_agent_loop_does_not_swallow_abort_error_as_tool_error):
@@ -548,8 +557,8 @@ async def _check_permissions_and_call_tool(
         return resulting_messages
 
     except Exception as error:
-        duration_ms = int((time.monotonic() - start_time) * 1000)
         # Step 14 — Error Handling with telemetry-safe classification.
+        trace.failed_phase = trace.failed_phase or trace.phase
         # classify_tool_error returns a stable, mangling-safe string so
         # downstream telemetry/log scrapers can group errors by class
         # without leaking unredacted error messages. Mirrors
@@ -557,7 +566,7 @@ async def _check_permissions_and_call_tool(
         classified = classify_tool_error(error)
         logger.error(
             "Tool %s failed (%dms) classified=%s: %s",
-            tool.name, duration_ms, classified, error,
+            tool.name, trace.execution_ms or 0, classified, error,
         )
 
         error_content = _format_error(error)
@@ -574,6 +583,7 @@ async def _check_permissions_and_call_tool(
             ),
         ))
 
+        trace.enter("failure_hooks")
         try:
             from src.services.tool_execution.tool_hooks import run_post_tool_use_failure_hooks
 

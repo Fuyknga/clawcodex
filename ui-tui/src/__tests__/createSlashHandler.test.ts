@@ -941,6 +941,36 @@ describe('createSlashHandler', () => {
     })
   })
 
+  it('lists /trace in /help even before the remote catalog loads', () => {
+    const ctx = buildCtx()
+
+    expect(createSlashHandler(ctx)('/help')).toBe(true)
+    expect(ctx.transcript.panel).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([
+      expect.objectContaining({ rows: expect.arrayContaining([[expect.stringMatching(/^\/trace /), expect.any(String)]]) })
+    ]))
+  })
+
+  it('/trace shows approval and execution times separately', async () => {
+    const trace = {
+      elapsed_ms: 2050,
+      execution_ms: 50,
+      file_written: true,
+      phase_ms: { approval: 2000, execution: 50 },
+      status: 'success',
+      tool_name: 'Write',
+      tool_use_id: 'write1'
+    }
+    const rpc = vi.fn(() => Promise.resolve({ traces: [trace] }))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/trace 4')).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('session.tool_traces', { limit: 4 })
+    await vi.waitFor(() => expect(ctx.transcript.page).toHaveBeenCalledWith(
+      expect.stringMatching(/Write .*file written[\s\S]*50ms in tool[\s\S]*approval 2.0s/),
+      'Tool traces'
+    ))
+  })
+
   it('/save reports empty state without calling the RPC or slash worker', () => {
     const rpc = vi.fn(() => Promise.resolve({}))
     const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })

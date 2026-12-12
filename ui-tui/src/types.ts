@@ -1,9 +1,10 @@
-import type { QuestionSpec } from './gatewayTypes.js'
+import type { QuestionSpec, ToolStage } from './gatewayTypes.js'
 
 export interface ActiveTool {
   context?: string
   id: string
   name: string
+  stage?: ToolStage & { receivedAt: number }
   verboseArgs?: string
   startedAt?: number
 }

@@ -21,9 +21,9 @@ from src.types.messages import create_attachment_message
 
 from .config import load_auto_fix_config
 from .hook import (
+    AUTO_FIX_TOOLS,
     build_auto_fix_context,
     build_max_retries_context,
-    should_run_auto_fix,
 )
 from .runner import run_auto_fix_check
 
@@ -58,9 +58,11 @@ async def run_auto_fix_step(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Yield the ``<auto_fix_feedback>`` attachment(s) after a file edit, or
     nothing. Guarded — an autoFix failure never breaks the tool loop."""
+    if tool_name not in AUTO_FIX_TOOLS:
+        return
     try:
         config = load_auto_fix_config()
-        if not should_run_auto_fix(tool_name, config) or config is None:
+        if config is None:
             return
 
         chain_key = _chain_key(tool_use_context)

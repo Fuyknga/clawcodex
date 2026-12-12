@@ -103,6 +103,10 @@ describe('formatTotalCost', () => {
     )
   })
 
+  it('keeps sub-second tool totals visible when the server reports them', () => {
+    expect(formatTotalCost({ total_tool_duration_ms: 45 })).toContain('Tool execution (sum):  45ms')
+  })
+
   it('renders web search requests when the backend reports them', () => {
     expect(
       formatTotalCost({
