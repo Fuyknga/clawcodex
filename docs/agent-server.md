@@ -119,7 +119,7 @@ An invalid UTF-8 frame is discarded without ending the session.
   `control_request{can_use_tool}`.
 - **client → server:** `user` (prompt), `control_response` (permission reply),
   `control_request{interrupt | set_permission_mode | set_model | set_provider |
-  set_effort | get_settings | get_context_usage | tool_traces}`.
+  set_effort | get_settings | get_context_usage | tool_traces | eval_history}`.
 
 The TUI shows the current stage of a tool call. A `tool_progress` event carries
 `tool_use_id`, `tool_name`, `phase`, `elapsed_ms`, `approval_ms` (completed waits),
@@ -153,6 +153,12 @@ available in memory until the next save. Old sessions can have ungrouped calls.
 Trace metadata omits raw arguments, output and error text. A target can be a
 filtered basename or a known command label. Conversation messages retain
 their usual payloads. See the [usage guide](tool-tracing-zh.md).
+
+The local single-session client also supports `eval_history`. Its `view` is
+`list`, `show` or `compare`. The latter two require a `case_id`. It returns
+an `output` string for the pager or an `error` string. This read-only control
+never starts a model or verifier. Multi-session connections cannot access it.
+For capture and execution, see [local evaluations](task-replay-zh.md).
 
 `set_model`, `set_provider` and `set_effort` take an optional `persist`
 (default `true`): the pick is also saved as the user's default for new

@@ -1,5 +1,8 @@
 # Eval — clawcodex vs openclaude on SWE-bench
 
+For a single local task, use [task snapshots and independent acceptance checks](../docs/task-replay-zh.md)
+with `clawcodex eval --help`. The TUI's `/eval` command displays saved results.
+
 > Sibling benchmark: [`eval/eco/`](eco/README.md) measures the `/eco`
 > token-compression savings on real command outputs.
 

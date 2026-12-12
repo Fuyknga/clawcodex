@@ -941,14 +941,45 @@ describe('createSlashHandler', () => {
     })
   })
 
-  it('lists /trace in /help even before the remote catalog loads', () => {
+  it('lists /trace and /eval in /help even before the remote catalog loads', () => {
     const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/help')).toBe(true)
     expect(ctx.transcript.panel).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining([
-      expect.objectContaining({ rows: expect.arrayContaining([[expect.stringMatching(/^\/trace /), expect.any(String)]]) })
+      expect.objectContaining({ rows: expect.arrayContaining([
+        [expect.stringMatching(/^\/trace /), expect.any(String)],
+        [expect.stringMatching(/^\/eval /), expect.any(String)]
+      ]) })
     ]))
   })
+
+  it.each([
+    ['/eval', { view: 'list' }],
+    ['/eval list', { view: 'list' }],
+    ['/eval show order_sync-1', { case_id: 'order_sync-1', view: 'show' }],
+    ['/eval compare 2', { case_id: '2', view: 'compare' }]
+  ] as const)('routes %s to the saved evaluation report', async (line, query) => {
+    const rpc = vi.fn(() => Promise.resolve({ output: 'report' }))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)(line)).toBe(true)
+    expect(rpc).toHaveBeenCalledWith('session.eval_history', query)
+    await vi.waitFor(() => expect(ctx.transcript.page).toHaveBeenCalledWith('report', 'Evaluation history'))
+    expect(ctx.transcript.send).not.toHaveBeenCalled()
+  })
+
+  it.each(['run demo', 'compare', 'show ../x', 'show Bad', 'list extra', 'show a b', 'show ' + 'x'.repeat(49)])(
+    'rejects /eval %s locally',
+    args => {
+      const ctx = buildCtx()
+
+      expect(createSlashHandler(ctx)(`/eval ${args}`)).toBe(true)
+      expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('Usage: /eval'))
+      expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+      expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+      expect(ctx.transcript.send).not.toHaveBeenCalled()
+    }
+  )
 
   it('/trace shows approval and execution times separately', async () => {
     const trace = {
