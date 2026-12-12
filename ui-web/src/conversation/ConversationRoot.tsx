@@ -42,23 +42,24 @@ import {
   $transcript,
   $workspace,
 } from '../state/store.ts'
-import { $drafts, setDraftText } from '../state/drafts.ts'
+import { $drafts, getDraft, setDraftText } from '../state/drafts.ts'
 import { subagentCatalog } from '../state/subagents.ts'
 import { currentTodos } from '../state/todo-progress.ts'
 import { trajectoryStats } from '../state/trajectory.ts'
 import { WorkspaceChip } from '../workspace/WorkspaceChip.tsx'
 import { TrajectoryView } from '../trajectory/TrajectoryView.tsx'
-import { $detailsOpen, openDetails } from '../state/layout.ts'
-import { AgentIcon, ArrowDownIcon, FolderIcon, LayersIcon, MessageIcon, PlusIcon } from '../ui/icons.tsx'
+import { $detailsOpen, $drawerMode, openDetails, toggleSidebar } from '../state/layout.ts'
+import { AgentIcon, ArrowDownIcon, FolderIcon, LayersIcon, MessageIcon, PanelLeftIcon, PlusIcon } from '../ui/icons.tsx'
 import { ApprovalPanel } from './ApprovalPanel.tsx'
 import { ChatView } from './ChatView.tsx'
 import { HeroShell } from './HeroShell.tsx'
 import { InputBar } from './InputBar.tsx'
 import { PlanReviewPanel } from './PlanReviewPanel.tsx'
 import { QuestionComposer } from './QuestionComposer.tsx'
-import { closeSidebar, openPage } from '../sidebar-right/store.ts'
+import { closeSidebar, openPage, openPlanDocument } from '../sidebar-right/store.ts'
 import { QueueDock } from './QueueDock.tsx'
 import { StatsLine } from './StatsLine.tsx'
+import { SessionPanel, useSessionPanel } from './SessionPanel.tsx'
 import { SubagentChip } from './SubagentChip.tsx'
 import { SubagentView } from './SubagentView.tsx'
 import { TodoPanel } from './TodoPanel.tsx'
@@ -78,6 +79,20 @@ const STICK_THRESHOLD = 96
  */
 const TAB_LABELS = { chat: 'Chat', trajectory: 'Trajectory' } as const
 
+function promptHistory(): string[] {
+  const prompts: string[] = []
+  for (const node of $transcript.get().nodes) {
+    if (node.kind !== 'user' || node.text.startsWith('/')) continue
+    let text = node.text
+    for (const item of [...node.files ?? [], ...node.images ?? []]) {
+      if (item.placeholder) text = text.replaceAll(item.placeholder, '')
+    }
+    text = text.trim()
+    if (text && prompts.at(-1) !== text) prompts.push(text)
+  }
+  return prompts.reverse()
+}
+
 export function ConversationRoot() {
   const transcript = useStore($transcript)
   const sessionId = useStore($sessionId)
@@ -91,6 +106,7 @@ export function ConversationRoot() {
   const connection = useStore($connection)
   const commands = useStore($commands)
   const detailsOpen = useStore($detailsOpen)
+  const mobile = useStore($drawerMode)
   const pendingApproval = useStore($pendingApprovalMode)
   const pendingModel = useStore($pendingModel)
   const loading = useStore($sessionLoading)
@@ -116,6 +132,8 @@ export function ConversationRoot() {
 
   const storedId = useStore($storedSessionId)
   const drafts = useStore($drafts)
+  const root = useRef<HTMLDivElement>(null)
+  const panel = useSessionPanel(root, storedId ?? sessionId ?? '')
   const titleBeforeEdit = useRef('')
   const draftScope = storedId ?? sessionId ?? 'welcome'
   const draft = drafts[draftScope]?.text ?? ''
@@ -186,7 +204,7 @@ export function ConversationRoot() {
       const height = entries[0]?.contentRect.height
 
       if (height !== undefined) {
-        scroller.current?.style.setProperty('--cc-composer-height', `${Math.round(height)}px`)
+        root.current?.style.setProperty('--cc-composer-height', `${Math.round(height)}px`)
       }
     })
 
@@ -195,7 +213,7 @@ export function ConversationRoot() {
     return () => {
       observer.disconnect()
     }
-  }, [hero])
+  }, [hero, tab, child?.key])
 
   const scrollToBottom = useCallback(() => {
     const element = scroller.current
@@ -206,24 +224,42 @@ export function ConversationRoot() {
     setAtBottom(true)
   }, [])
 
-  const onSubmit = useCallback(
-    (text: string) => {
-      void submitPrompt(text, { cwd: workspace })
-      setAtBottom(true)
-    },
-    [workspace],
-  )
+  // This lock lives above the hero and active seats. Creating the first session remounts its editor.
+  const pending = useRef(new Set<string>())
+  const [sendingScopes, setSendingScopes] = useState<ReadonlySet<string>>(new Set())
+  const sending = sendingScopes.has(draftScope) || sendingScopes.has('welcome')
+  const onSubmit = async (text: string) => {
+    if (pending.current.has(draftScope) || pending.current.has('welcome')) return
+    const restoreFocus = document.activeElement?.matches('textarea') === true
+    const before = getDraft(draftScope).text
+    pending.current.add(draftScope)
+    setSendingScopes(new Set(pending.current))
+    try {
+      const acceptedScope = await submitPrompt(text, { cwd: workspace })
+      if (acceptedScope !== null && getDraft(acceptedScope).text === before &&
+          (before.trim() === text || /^\/\S*$/.test(before))) setDraftText(acceptedScope, '')
+      if (acceptedScope !== null && acceptedScope === ($storedSessionId.get() ?? $sessionId.get())) setAtBottom(true)
+    } finally {
+      pending.current.delete(draftScope)
+      setSendingScopes(new Set(pending.current))
+      const scopeAfterSend = $storedSessionId.get() ?? $sessionId.get() ?? 'welcome'
+      if (restoreFocus && (draftScope === 'welcome' || scopeAfterSend === draftScope)) {
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body && scopeAfterSend === ($storedSessionId.get() ?? $sessionId.get() ?? 'welcome')) {
+            root.current?.querySelector('textarea')?.focus({ preventScroll: true })
+          }
+        })
+      }
+    }
+  }
 
   // ExitPlanMode's ask carries no plan — the plan is a session FILE — so it is
   // fetched when that ask arrives, and cleared when it goes.
   const planAsk = transcript.approval?.tool_name === 'ExitPlanMode'
 
   useEffect(() => {
-    if (!planAsk) {
-      setPlan(null)
-
-      return
-    }
+    setPlan(null)
+    if (!planAsk) return
 
     let live = true
 
@@ -234,7 +270,7 @@ export function ConversationRoot() {
     return () => {
       live = false
     }
-  }, [planAsk])
+  }, [planAsk, draftScope, transcript.approval])
 
   const composer = (
     <InputBar
@@ -246,6 +282,7 @@ export function ConversationRoot() {
       draft={draft}
       effort={effort}
       hero={hero}
+      getHistory={promptHistory}
       models={models}
       nano={nano === true}
       onApprovalModeChange={mode => {
@@ -262,6 +299,7 @@ export function ConversationRoot() {
         void interrupt()
       }}
       onSubmit={onSubmit}
+      sending={sending}
       onSendNow={steerPrompt}
       sendingNow={steeringSession === sessionId && sessionId !== null}
       running={transcript.running}
@@ -286,6 +324,7 @@ export function ConversationRoot() {
   const seatPanel =
     planAsk ? (
       <PlanReviewPanel
+        onPreview={plan ? () => openPlanDocument(draftScope, plan) : undefined}
         onApprove={approval => {
           void respondPlan(approval)
         }}
@@ -322,9 +361,13 @@ export function ConversationRoot() {
     ) : null
 
   return (
-    <div className={css.root}>
-      {!hero && (
+    <div ref={root} className={css.root} data-session-docked={!hero && tab === 'chat' && !child && panel.docked || undefined}>
+      {(mobile || !hero) && (
         <div className={css.header}>
+          {mobile && <button aria-label="Open session navigation" className={css.iconButton} onClick={toggleSidebar} type="button">
+            <PanelLeftIcon size={18} />
+          </button>}
+          {!hero && <>
           <div className={css.titleCluster}>
             {child === undefined ? (
               <>
@@ -386,6 +429,7 @@ export function ConversationRoot() {
             )}
           </div>
           <div className={css.headerActions}>
+            {tab === 'chat' && !child && <SessionPanel panel={panel} running={subagents.some(entry => entry.status === 'running')} />}
             <button
               className={css.iconButton}
               disabled={sessionId === null}
@@ -435,6 +479,7 @@ export function ConversationRoot() {
               <PlusIcon size={16} />
             </button>
           </div>
+          </>}
         </div>
       )}
       {!hero && child === undefined && (

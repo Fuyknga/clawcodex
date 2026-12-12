@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
+import { ComposerContext, type ComposerTarget } from './conversation/composer-target.ts'
 import { ConversationRoot } from './conversation/ConversationRoot.tsx'
 import { SettingsOverlay } from './settings/SettingsOverlay.tsx'
 import { SidebarRight } from './sidebar-right/SidebarRight.tsx'
@@ -9,7 +10,7 @@ import { AppFrame } from './layout/AppFrame.tsx'
 import { NewSessionDialog, openNewSessionDialog } from './sidebar/NewSessionDialog.tsx'
 import { Sidebar } from './sidebar/Sidebar.tsx'
 import { start } from './state/actions.ts'
-import { $detailsOpen, $detailsWidth, openDetails, toggleSidebar } from './state/layout.ts'
+import { $detailsOpen, openDetails, toggleSidebar } from './state/layout.ts'
 import { $bootError, $bootPhase, $sessionId, $workspace } from './state/store.ts'
 import { installReading } from './state/preferences.ts'
 import { installTheme } from './state/theme.ts'
@@ -55,6 +56,7 @@ function BootScreen({ error }: { error: string }) {
  * than reaching for the socket.
  */
 export function App() {
+  const composer = useRef<ComposerTarget | null>(null)
   const phase = useStore($bootPhase)
   const error = useStore($bootError)
   const detailsOpen = useStore($detailsOpen)
@@ -90,7 +92,7 @@ export function App() {
       if (event.key === 'i') {
         event.preventDefault()
 
-        if ($detailsWidth.get() === 0) openDetails()
+        if (!$detailsOpen.get()) openDetails()
         else closeSidebar()
 
         return
@@ -118,7 +120,7 @@ export function App() {
   if (phase !== 'ready') return <BootScreen error={phase === 'failed' ? error : ''} />
 
   return (
-    <>
+    <ComposerContext.Provider value={composer}>
       <AppFrame
         conversation={<ConversationRoot />}
         details={detailsOpen ? <SidebarRight /> : null}
@@ -128,6 +130,6 @@ export function App() {
           they are opened from. */}
       <SettingsOverlay />
       <NewSessionDialog />
-    </>
+    </ComposerContext.Provider>
   )
 }
