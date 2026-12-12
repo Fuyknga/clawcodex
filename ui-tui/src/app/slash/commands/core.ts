@@ -78,6 +78,8 @@ const DETAILS_USAGE =
 
 const DETAILS_SECTION_USAGE = 'usage: /details <section> [hidden|collapsed|expanded|reset]'
 
+const EVAL_HINT = '[list|show <case>|compare <case>]'
+
 // Shown when /exit or /quit is refused in the hosted dashboard chat. Kept as a
 // constant so the test asserts against the same source of truth as production.
 export const DASHBOARD_EXIT_DISABLED_MESSAGE =
@@ -111,7 +113,8 @@ export const coreCommands: SlashCommand[] = [
             ['/fortune [random|daily]', 'show a random or daily local fortune'],
             ['/trace [<count>]', 'inspect recent tool calls, approvals and failures'],
             ['/trace tasks', 'list recent tasks and their numbers'],
-            ['/trace task [<number>]', 'show the latest or selected task timeline']
+            ['/trace task [<number>]', 'show the latest or selected task timeline'],
+            [`/eval ${EVAL_HINT}`, 'list cases, show runs or compare the latest two runs']
           ],
           title: 'TUI'
         },
@@ -517,6 +520,27 @@ export const coreCommands: SlashCommand[] = [
             ctx.transcript.page(formatTraceHistory(history, query), 'Tool traces')
           })
         )
+        .catch(ctx.guardedErr)
+    }
+  },
+
+  {
+    argumentHint: EVAL_HINT,
+    help: 'browse saved evaluation results without running any tasks',
+    name: 'eval',
+    run: (arg, ctx) => {
+      const input = arg.trim() || 'list'
+      const match = /^(show|compare) ([a-z0-9][a-z0-9_-]{0,47})$/.exec(input)
+
+      if (!match && input !== 'list') {
+        return ctx.transcript.sys(`Usage: /eval ${EVAL_HINT}`)
+      }
+
+      const query = match ? { case_id: match[2], view: match[1] } : { view: 'list' }
+
+      ctx.gateway
+        .rpc<{ output: string }>('session.eval_history', query)
+        .then(ctx.guarded<{ output: string }>(r => ctx.transcript.page(r.output, 'Evaluation history')))
         .catch(ctx.guardedErr)
     }
   },

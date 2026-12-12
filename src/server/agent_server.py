@@ -174,6 +174,9 @@ class AgentServerConfig:
     # the user's own, and from ``bypass_selectable`` because a locked-down
     # or root session should still be able to remember its model.
     persist_preferences: bool = False
+    # Local single-turn evaluations must not populate ordinary session history
+    # or learn from previous attempts. Permission and policy checks still apply.
+    evaluation: bool = False
 
 
 @dataclass
@@ -843,6 +846,21 @@ class _AgentSession:
             return
         if subtype == "cost":
             self._reply(request_id, _cost_snapshot())
+            return
+        if subtype == "eval_history":
+            # This store belongs to the local user, not remote clients.
+            if not self.config.single_session:
+                self._reply(request_id, {"error": "Evaluation history is local to the TUI."})
+                return
+            from src.evaluation.history import history_text
+
+            try:
+                output = await asyncio.to_thread(
+                    history_text, inner.get("view"), inner.get("case_id"),
+                )
+                self._reply(request_id, {"output": output})
+            except (ValueError, OSError) as exc:
+                self._reply(request_id, {"error": str(exc)})
             return
         if subtype == "tool_traces":
             limit = inner.get("limit")
@@ -5279,6 +5297,9 @@ class _AgentSession:
                 continue
             pre_turn_len = len(self.session.conversation.messages) if self.session else 0
             outcome = self._run_turn(item)
+            if self.config.evaluation:
+                # An evaluation consists of precisely one user request.
+                continue
             self._maybe_continue_goal(outcome)
             # Self-improvement review — runs AFTER the response is delivered
             # so it never competes with the user's task for model attention.
@@ -5852,7 +5873,7 @@ class _AgentSession:
                 # uses a throwaway set, but we ALSO want to skip the recall
                 # entirely there, so gate on `internal`.
                 memory_surfaced=None if internal else self._memory_surfaced,
-                memory_recall_enabled=not internal,
+                memory_recall_enabled=not internal and not self.config.evaluation,
                 # Plan-mode attachments: persist WITHOUT emitting an SDK
                 # envelope (on_message would render them as user text in the
                 # TUI — _sdk_envelope has no meta filter). Persistence is what
@@ -5954,7 +5975,8 @@ class _AgentSession:
             total_cost_usd=_cost,
             session_turns=self._stats_turns,
         ))
-        self._save_session()  # persist for /resume
+        if not self.config.evaluation:
+            self._save_session()  # persist for /resume
         return {"subtype": _subtype, "response_text": result.response_text or ""}
 
     async def shutdown(self) -> None:
@@ -6557,7 +6579,7 @@ def _build_runtime(sess: _AgentSession, perm_mode: str | None) -> None:
 
             # Nano has no MCP surface (pi parity; docs/nano.md) — never
             # even construct the runtime, so no servers get spawned.
-            mcp_rt = None if cfg.nano else McpRuntime()
+            mcp_rt = None if cfg.nano or cfg.evaluation else McpRuntime()
             if mcp_rt is not None and mcp_rt.start():
                 for mtool in mcp_rt.tools:
                     try:

@@ -318,6 +318,22 @@ describe('GatewayClient NDJSON adapter', () => {
     expect(seen.find(f => f.request?.subtype === 'tool_traces').request.limit).toBe(3)
   })
 
+  it('queries evaluation history over the read-only control channel', async () => {
+    proc.line(INIT)
+    const query = { case_id: 'orders-1', view: 'compare' }
+    const p = gw.request('session.eval_history', { ...query, command: 'ignore' })
+    await replyToControl('eval_history', { output: '2/6 → 6/6' })
+    await expect(p).resolves.toEqual({ output: '2/6 → 6/6' })
+    expect(seen.find(f => f.request?.subtype === 'eval_history').request).toEqual({ ...query, subtype: 'eval_history' })
+  })
+
+  it('reports missing evaluation cases without falling back to a workflow', async () => {
+    proc.line(INIT)
+    const p = gw.request('session.eval_history', { case_id: 'unknown', view: 'show' })
+    await replyToControl('eval_history', { error: 'Case not found' })
+    await expect(p).rejects.toThrow('Case not found')
+  })
+
   it('passes task selection and prior approval time through the gateway', async () => {
     proc.line(INIT)
     const request = gw.request('session.tool_traces', { limit: 200, task_id: 2, view: 'task' })
@@ -1082,6 +1098,16 @@ describe('GatewayClient NDJSON adapter', () => {
     expect((await first).items.slice(0, 16).map(i => i.text)).toContain('/trace')
     expect((await menu('/t')).items.map(i => i.text)).toEqual(expect.arrayContaining(['/thinking', '/trace']))
     expect((await menu('/tr')).items.map(i => i.text)).toEqual(['/trace'])
+  })
+
+  it('offers /eval next to /trace and on /ev, even with a same-named workflow', async () => {
+    const menu = (text: string) => gw.request<{ items: Array<{ text: string }> }>('complete.slash', { text })
+    const first = menu('/')
+    await replyToControl('list_workflow_commands', { commands: [{ name: 'eval' }], ok: true })
+    const page = (await first).items.slice(0, 16).map(i => i.text)
+
+    expect(page[page.indexOf('/trace') + 1]).toBe('/eval')
+    expect((await menu('/ev')).items.map(i => i.text)).toEqual(['/eval'])
   })
 
   it('lists /skills in the slash-completion menu (user-reported: /skills missing)', async () => {

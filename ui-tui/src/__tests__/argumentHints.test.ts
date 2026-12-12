@@ -40,6 +40,7 @@ describe('ghostArgumentHint', () => {
 
   it('fires on exactly one trailing space after a known command', () => {
     expect(ghostArgumentHint('/trace ', null)).toBe('[<count>|tasks|task [<number>]]')
+    expect(ghostArgumentHint('/eval ', null)).toBe('[list|show <case>|compare <case>]')
     expect(ghostArgumentHint('/skills ', null)).toBe('[list | inspect <name> | search <query>]')
     expect(ghostArgumentHint('/effort ', catalog)).toBe('[minimal|low|medium|high|auto|ultracode]')
   })

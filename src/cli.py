@@ -115,6 +115,9 @@ def main():
         if token == 'doctor':
             from src.entrypoints.doctor import run_doctor
             return run_doctor()
+        if token == 'eval':
+            from src.evaluation.cli import main as evaluate
+            return evaluate(rest)
         if token == 'agent-server':
             from src.entrypoints.agent_server_cli import run_agent_server_subcommand
             return run_agent_server_subcommand(rest)
@@ -406,6 +409,7 @@ Examples:
   clawcodex config                      Show current configuration
   clawcodex                             Start the interactive Ink TUI
   clawcodex tui                         Start the interactive Ink TUI (explicit)
+  clawcodex eval --help                 Snapshot a task and verify fresh runs
   clawcodex web                         Open the browser client (loopback only)
   clawcodex -p "hello"                  Non-interactive mode (text output)
   clawcodex -p "hi" --output-format json

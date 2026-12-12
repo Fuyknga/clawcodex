@@ -104,5 +104,5 @@ python -B -m pytest -q -p no:cacheprovider tests/test_tool_trace.py tests/server
 npm.cmd --prefix ui-tui test -- src/__tests__/taskTrace.test.ts src/__tests__/toolTranscript.test.ts src/__tests__/gatewayClient.test.ts src/__tests__/createSlashHandler.test.ts src/__tests__/costSummary.test.ts
 ```
 
-追踪可用于定位长等待、错误和并行重叠。评估修复成功率要另外准备工单和验收脚本，见[失败任务重跑与版本对比方案](task-replay-plan-zh.md)。
+追踪可用于定位长等待、错误和并行重叠。想用同一份工单独立验收修复结果，可查看[工单快照、独立验收与版本对比](task-replay-zh.md)，在本地终端输入 `/eval` 查看已保存的评测。
 

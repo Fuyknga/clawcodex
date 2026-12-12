@@ -841,6 +841,7 @@ const SLASHES: ReadonlyArray<{ desc: string; hint?: string; name: string }> = [
   { desc: 'Show context-window usage', name: '/context' },
   { desc: 'Show the total cost and duration of the current session', name: '/cost' },
   { desc: 'Inspect task timing, tool calls and failures', name: '/trace' },
+  { desc: 'Browse saved evaluations and compare runs', name: '/eval' },
   { desc: 'Toggle Bash-output token compression (RTK-style)', hint: '[on|off|status]', name: '/eco' },
   // Local-registry command (slash/commands/session.ts) — listed here so it
   // reaches the completion menu; per the shadowing note above it carries no
@@ -1363,6 +1364,20 @@ export class GatewayClient extends EventEmitter {
             }
 
             return r as T
+          })
+      case 'session.eval_history':
+        return this.readyPromise
+          .then(() => this.controlQuery('eval_history', { case_id: p.case_id, view: p.view }))
+          .then(r => {
+            if (r && typeof r === 'object' && 'error' in r && typeof r.error === 'string') {
+              throw new Error(r.error)
+            }
+
+            if (!r || typeof r !== 'object' || !('output' in r) || typeof r.output !== 'string') {
+              throw new Error('Evaluation history unavailable')
+            }
+
+            return { output: r.output } as T
           })
       case 'session.list': {
         // The resumable history: this workspace's saved sessions, newest
