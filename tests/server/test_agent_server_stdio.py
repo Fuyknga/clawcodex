@@ -7,6 +7,7 @@ spawns the real subprocess and asserts the lifecycle:
 
   * ``system/init`` is emitted on stdout (the stdio pump works), and stdout
     carries JSON frames only (the startup banner is routed to stderr).
+  * UTF-8 frames round-trip even when Python's default pipe encoding is GBK.
   * closing stdin (the parent going away) exits the process.
 
 It is heavier than the unit suite (imports the agent stack once), but it guards
@@ -27,7 +28,11 @@ _REPO = Path(__file__).resolve().parents[2]
 
 
 def test_stdio_emits_init_and_exits_on_stdin_close(tmp_path: Path) -> None:
-    env = {**os.environ, "PYTHONPATH": str(_REPO), "PYTHONUNBUFFERED": "1"}
+    env = {
+        **os.environ, "PYTHONPATH": str(_REPO), "PYTHONUNBUFFERED": "1",
+        # Reproduce redirected stdin on Chinese Windows, including on Linux CI.
+        "PYTHONIOENCODING": "gbk:surrogateescape",
+    }
     proc = subprocess.Popen(
         [
             sys.executable, "-m", "src.entrypoints.agent_server_cli",
@@ -35,7 +40,7 @@ def test_stdio_emits_init_and_exits_on_stdin_close(tmp_path: Path) -> None:
             "--workspace", str(tmp_path),
         ],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, bufsize=1, env=env, cwd=str(_REPO),
+        encoding="utf-8", bufsize=1, env=env, cwd=str(_REPO),
     )
 
     frames: list[dict] = []
@@ -65,11 +70,32 @@ def test_stdio_emits_init_and_exits_on_stdin_close(tmp_path: Path) -> None:
             f.get("type") == "system" and f.get("subtype") == "init" for f in frames
         ), f"no system/init frame on stdout (got types={[f.get('type') for f in frames]})"
 
+        # 2) The TUI writes JSON.stringify() output as UTF-8. Echo a Unicode
+        # request ID through the real reader without making a provider call.
+        assert proc.stdin is not None
+        request_id = "请分别读取 src/config.py、测试/笔记.md\n不要修改文件。🧪"
+        request = {
+            "type": "control_request", "request_id": request_id,
+            "request": {"subtype": "get_activity"},
+        }
+        # A corrupt frame must not poison the next prompt or stop the reader.
+        proc.stdin.buffer.write(b'{"type":"control_request","request_id":"\xff","request":{"subtype":"get_activity"}}\n')
+        proc.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+        reply = None
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            reply = next((f for f in frames if f.get("type") == "control_response"), None)
+            if reply is not None:
+                break
+            time.sleep(0.05)
+        assert reply is not None, "no reply to UTF-8 control frame"
+        assert reply["response"]["request_id"] == request_id
+
         # stdout is reserved for JSON frames — the banner must NOT pollute it.
         assert not non_json, f"non-JSON lines on stdout: {non_json[:3]}"
 
-        # 2) closing stdin (parent gone) ends the session.
-        assert proc.stdin is not None
+        # 3) closing stdin (parent gone) ends the session.
         proc.stdin.close()
         proc.wait(timeout=15)
         assert proc.returncode == 0
