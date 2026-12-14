@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shlex
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -74,6 +75,65 @@ def trace_target(tool_name: str, tool_input: object) -> str | None:
     return name
 
 
+_TEST_SCRIPT = re.compile(r"(?:smoke|tests?|test_[\w.-]+|[\w.-]+_tests?)\.py")
+_NO_TEST_RUN = {
+    "-h", "--help", "-V", "--version", "--co", "--collect-only", "--collectonly",
+    "--fixtures", "--fixtures-per-test", "--markers", "--setup-plan", "--setup-only",
+}
+
+
+def public_check_result(tool_input: object, output: object) -> tuple[str, int | None]:
+    """Recognize a single foreground check, not whether any assertions passed.
+
+    Command arguments, test paths and stdout/stderr are never retained. Shell
+    status is meaningful only if it belongs to the check itself. In particular
+    a failed 'cd ... && pytest' may have stopped at cd.
+    """
+    unknown = ("unknown", None)
+    if not isinstance(tool_input, dict) or not isinstance(output, dict):
+        return unknown
+    if tool_input.get("run_in_background") or any(
+        output.get(key) for key in ("backgroundTaskId", "timed_out", "idle_timed_out", "interrupted")
+    ):
+        return unknown
+    code = output.get("exit_code")
+    if type(code) is not int or not 0 <= code <= 255 or code in (126, 127):
+        return unknown
+    command = tool_input.get("command")
+    if not isinstance(command, str) or len(command) > 4096 or re.search(r"[\x00\r\n;|<>$#\x60()]", command):
+        return unknown
+    prefix, op, check = command.partition("&&")
+    try:
+        if op:
+            location = shlex.split(prefix)
+            if code != 0 or "&" in prefix or len(location) != 2 or location[0] != "cd":
+                return unknown
+        else:
+            check = prefix
+        if "&" in check:
+            return unknown
+        parts = shlex.split(check)
+    except ValueError:
+        return unknown
+    if not parts or _NO_TEST_RUN.intersection(parts):
+        return unknown
+    if parts[0] in ("pytest", "pytest.exe"):
+        return "pytest", code
+    if not re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", parts[0]):
+        return unknown
+    args = iter(parts[1:])
+    word = next(args, "")
+    while re.fullmatch(r"-[BIqu]+", word):
+        word = next(args, "")
+    if word == "-m":
+        module = next(args, "")
+        if module in ("pytest", "unittest"):
+            return module, code
+    elif not word.startswith("-") and _TEST_SCRIPT.fullmatch(word.replace("\\", "/").rsplit("/", 1)[-1]):
+        return "script", code
+    return unknown
+
+
 class ToolTrace:
     def __init__(
         self, tool_use_id: str, name: str, emit: Callable[[dict[str, Any]], None] | None
@@ -81,6 +141,8 @@ class ToolTrace:
         self.tool_use_id = tool_use_id
         self.name = name
         self.target: str | None = None
+        self.check_kind = "unknown"
+        self.check_exit_code: int | None = None
         self.emit = emit
         self.status = "error"  # early returns, e.g. invalid input
         self.failed_phase: str | None = None
@@ -115,6 +177,8 @@ class ToolTrace:
         if phase == "finished":
             if self.target is not None:
                 event["target"] = self.target
+            if self.name == "Bash":
+                event.update(check_kind=self.check_kind, check_exit_code=self.check_exit_code)
             event.update(
                 status=self.status,
                 failed_phase=self.failed_phase,

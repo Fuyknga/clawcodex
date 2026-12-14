@@ -2,6 +2,10 @@
 
 For a single local task, use [task snapshots and independent acceptance checks](../docs/task-replay-zh.md)
 with `clawcodex eval --help`. The TUI's `/eval` command displays saved results.
+For local checklist experiments, see [policy evolution](../docs/agent-evolution-zh.md).
+For a single pinned Verified issue with separate generation and offline Docker grading,
+see the [pytest-5262 validation pilot](../docs/swe-pilot-zh.md) (`clawcodex eval swe`).
+Run `python -m src.cli eval lab` from the checkout for an offline check of the eight bundled fixtures.
 
 > Sibling benchmark: [`eval/eco/`](eco/README.md) measures the `/eco`
 > token-compression savings on real command outputs.

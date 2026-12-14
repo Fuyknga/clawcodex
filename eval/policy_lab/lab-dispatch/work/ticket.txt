@@ -1,0 +1,6 @@
+发货通知偶尔丢失，尤其是下游第一次调用超时、调度器随后重试时。请修复 dispatch(queue, now, sent, send)。
+
+queue 是按入队顺序排列的 (channel, message_id, due) 列表。扫描所有到期消息，包括 due 等于 now 的消息。对每个尚未成功且到期的 (channel, message_id)，本轮最多调用一次 send(channel, message_id)，未到期的副本不占本轮机会。
+send 正常返回代表成功，将二元组加入跨轮复用的 sent 集合，并按成功顺序返回本轮新增的二元组列表。遇 TimeoutError 跳过该项、继续发送其他消息，保留后续轮次重试机会。其他异常向上传递。不得改写 queue。
+
+保持 delivery.py 的公开接口，仅在当前目录工作，不改变公开测试。使用 Python 标准库，运行 python smoke.py 并自行验证修复，简述实际检查过的场景。

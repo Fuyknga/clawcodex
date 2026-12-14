@@ -13,9 +13,12 @@ from .snapshot import copy_workspace
 from .verifier import verify
 
 
-def evaluate(name: str, *, candidate: Path | None = None, agent: bool = False, label: str = "") -> dict:
+def evaluate(name: str, *, candidate: Path | None = None, agent: bool = False, label: str = "",
+             policy: str = "base", experiment: dict | None = None) -> dict:
     if agent and candidate is not None:
         raise ValueError("An agent run always starts from the snapshot.")
+    if not agent and (policy != "base" or experiment is not None):
+        raise ValueError("Policies only apply to agent runs.")
     if len(label) > 80 or not label.isprintable():
         raise ValueError("Label must have at most 80 printable characters.")
     data, prompt, verifier = inputs(name)
@@ -44,7 +47,13 @@ def evaluate(name: str, *, candidate: Path | None = None, agent: bool = False, l
         if agent:
             # Only this explicit mode can spend tokens. The verifier is not
             # present in this directory or sent to the provider.
-            result = run_agent(work, prompt, settings)
+            from src.evolution.policy import fingerprint
+
+            # Policy is the independent variable, never part of the frozen task.
+            report["policy"] = {"id": policy, "sha256": fingerprint(policy)}
+            if experiment:
+                report["experiment"] = experiment
+            result = run_agent(work, prompt, {**settings, "policy": policy})
             report["agent"] = result
             if result["status"] != "success":
                 report["status"] = result["status"]

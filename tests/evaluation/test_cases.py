@@ -210,6 +210,7 @@ class Offline:
         raise NotImplementedError
 
     def chat(self, messages, tools=None, **kwargs):
+        assert ('reproduce interruption and replay' in str((messages, kwargs))) == isinstance(sys.stdin, Terminal)
         self.calls += 1
         path = str(Path.cwd() / 'answer.py')
         read = {'id': 'read1', 'name': 'Read', 'input': {'file_path': path}}
@@ -230,8 +231,10 @@ providers.resolve_api_key = lambda n, c: 'fake'
     stream = "Terminal" if approve else "io.StringIO"
     provider += f"sys.stdin = {stream}('yes\\n')\n"
     monkeypatch.setattr(agent, "_WORKER_ENTRY", provider + agent._WORKER_ENTRY)
-    run = runner.evaluate("task", agent=True)
+    run = runner.evaluate("task", agent=True, policy="retry" if approve else "base")
     assert run["agent"]["status"] == "success", run["agent"]
+    assert run["agent"]["injected_sha256"] == run["policy"]["sha256"]
+    assert run["agent"]["denials"] == int(not approve)
     traces = run["agent"]["traces"]
     assert [event["tool_name"] for event in traces] == ["Read", "Edit"]
     assert traces[0]["status"] == "success"

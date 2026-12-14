@@ -22,7 +22,7 @@ from src.types.messages import (
     create_user_message,
 )
 from src.utils.abort_controller import AbortError
-from src.utils.tool_trace import ToolTrace, trace_target
+from src.utils.tool_trace import ToolTrace, public_check_result, trace_target
 
 if TYPE_CHECKING:
     from src.tool_system.build_tool import Tool, Tools
@@ -403,6 +403,9 @@ async def _check_permissions_and_call_tool(
 
         if getattr(result, "is_error", False):
             trace.failed_phase = "execution"
+
+        if tool.name == "Bash":
+            trace.check_kind, trace.check_exit_code = public_check_result(call_input, getattr(result, "output", None))
 
         # Step 11 — Result Budgeting. Per-tool max_result_size_chars is
         # honored here: empty content is replaced with a "(<tool> completed

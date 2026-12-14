@@ -177,6 +177,7 @@ class AgentServerConfig:
     # Local single-turn evaluations must not populate ordinary session history
     # or learn from previous attempts. Permission and policy checks still apply.
     evaluation: bool = False
+    evaluation_policy: str = "base"
 
 
 @dataclass
@@ -343,9 +344,17 @@ class _AgentSession:
         # orchestration set; workers keep the full captured registry. Fresh
         # per call — see coordinator_main_loop_registry.
         tools = _tool_schemas(coordinator_main_loop_registry(self.tool_registry))
+        evaluation = {}
+        if self.config.evaluation and isinstance(self.system_prompt, list):
+            from hashlib import sha256
+
+            checklist = [b["text"] for b in self.system_prompt if isinstance(b, dict)
+                         and b.get("text", "").startswith("# Evaluation checklist\n")]
+            evaluation["injected_sha256"] = sha256("\n".join(checklist).encode()).hexdigest()
         self._emit({
             "type": "system",
             "subtype": "init",
+            **evaluation,
             "session_id": self.session_id,
             "protocol_version": PROTOCOL_VERSION,
             # The clawcodex APP version (distinct from protocol_version, which
@@ -2664,6 +2673,8 @@ class _AgentSession:
     def _compose_with_plan(self, base: Any) -> Any:
         """Append the active /plan as a system-prompt section so the agent follows
         it. No plan → returns base unchanged (regression-safe)."""
+        if self.config.evaluation:
+            return base
         try:
             from src.plan import get_plan
 
@@ -3351,6 +3362,8 @@ class _AgentSession:
         wasn't possible (no tool context / build failure); the previous
         prompt stays in place.
         """
+        if self.config.evaluation:
+            return False  # frozen for the entire evaluated turn
         tc = self.tool_context
         if tc is None:
             return False
@@ -6767,18 +6780,25 @@ def _build_runtime(sess: _AgentSession, perm_mode: str | None) -> None:
         registry.disabled_servers = _load_disabled_mcp()  # honor persisted MCP toggles
 
         try:
-            from src.outputStyles import resolve_output_style
-            from src.query.agent_loop_compat import build_effective_system_prompt
+            if cfg.evaluation:
+                from src.evolution.policy import build_prompt
 
-            style_prompt = resolve_output_style(
-                getattr(tool_context, "output_style_name", None),
-                getattr(tool_context, "output_style_dir", None),
-            ).prompt
-            system_prompt = build_effective_system_prompt(
-                style_prompt, tool_context, provider=provider,
-                mcp_servers=sess._mcp_server_infos(),
-            )
+                system_prompt = build_prompt(sess.cwd, provider, cfg.evaluation_policy)
+            else:
+                from src.outputStyles import resolve_output_style
+                from src.query.agent_loop_compat import build_effective_system_prompt
+
+                style_prompt = resolve_output_style(
+                    getattr(tool_context, "output_style_name", None),
+                    getattr(tool_context, "output_style_dir", None),
+                ).prompt
+                system_prompt = build_effective_system_prompt(
+                    style_prompt, tool_context, provider=provider,
+                    mcp_servers=sess._mcp_server_infos(),
+                )
         except Exception:  # noqa: BLE001 - fall back to a plain prompt
+            if cfg.evaluation:
+                raise  # Never silently evaluate a different checklist.
             logger.debug("[agent-server] system prompt build failed", exc_info=True)
             system_prompt = "You are a helpful assistant."
         profile_checkpoint("agent_server_prompt_built")

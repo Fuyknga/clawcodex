@@ -4,6 +4,8 @@
 
 用 `/trace task` 看一次普通对话里工具发生了什么。用 `/eval` 查看主动保存的评测。这里的快照保存任务起点，不保存模型中间状态，也不会重放历史 Shell 命令。不能仅从旧的 `/trace` 记录恢复修改前的文件。
 
+跨工单比较不同检查策略时，参见[策略自优化与独立复测](agent-evolution-zh.md)。仓库自带 8 张小型工单，运行 `python -m src.cli eval lab` 即可离线检查原始代码和参考修复。
+
 ## 先看订单同步案例
 
 假设在 ClawCodex 仓库根目录使用 PowerShell，旁边有本地实验目录 `ordersync-incident-lab`。这个实验目录不随代码仓库分发。已经有 `ordersync` 的机器可以直接查看。
