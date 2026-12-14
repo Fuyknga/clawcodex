@@ -78,7 +78,7 @@ const DETAILS_USAGE =
 
 const DETAILS_SECTION_USAGE = 'usage: /details <section> [hidden|collapsed|expanded|reset]'
 
-const EVAL_HINT = '[list|show <case>|compare <case>]'
+const EVAL_HINT = '[list|show <case>|compare <case>|report [id]]'
 
 // Shown when /exit or /quit is refused in the hosted dashboard chat. Kept as a
 // constant so the test asserts against the same source of truth as production.
@@ -114,7 +114,7 @@ export const coreCommands: SlashCommand[] = [
             ['/trace [<count>]', 'inspect recent tool calls, approvals and failures'],
             ['/trace tasks', 'list recent tasks and their numbers'],
             ['/trace task [<number>]', 'show the latest or selected task timeline'],
-            [`/eval ${EVAL_HINT}`, 'list cases, show runs or compare the latest two runs']
+            [`/eval ${EVAL_HINT}`, 'browse runs, compare results or view a policy experiment']
           ],
           title: 'TUI'
         },
@@ -530,13 +530,13 @@ export const coreCommands: SlashCommand[] = [
     name: 'eval',
     run: (arg, ctx) => {
       const input = arg.trim() || 'list'
-      const match = /^(show|compare) ([a-z0-9][a-z0-9_-]{0,47})$/.exec(input)
+      const match = /^(show|compare) ([a-z0-9][a-z0-9_-]{0,47})$/.exec(input) ?? /^(report) ([a-f0-9]{12})$/.exec(input)
 
-      if (!match && input !== 'list') {
+      if (!match && input !== 'list' && input !== 'report') {
         return ctx.transcript.sys(`Usage: /eval ${EVAL_HINT}`)
       }
 
-      const query = match ? { case_id: match[2], view: match[1] } : { view: 'list' }
+      const query = match ? { case_id: match[2], view: match[1] } : { view: input }
 
       ctx.gateway
         .rpc<{ output: string }>('session.eval_history', query)

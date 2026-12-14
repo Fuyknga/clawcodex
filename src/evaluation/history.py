@@ -87,6 +87,8 @@ def describe_run(row: dict) -> str:
         provider = agent.get("provider") or settings["provider"]
         model = agent.get("model") or settings["model"]
         lines.append(f"  ClawCodex {code} · {provider}/{model}")
+        if row.get("policy"):
+            lines.append(f"  Policy {row['policy']['id']} · {row['policy']['sha256'][:12]}")
         task = agent.get("task", {})
         counts = task.get("counts", {})
         usage = agent.get("usage", {})
@@ -145,7 +147,13 @@ def render(data: dict) -> str:
 def history_text(view: str, case_id: str | None = None) -> str:
     """Only formatted local results may go to the TUI. No script or model runs here."""
     try:
-        output = render(history(view, case_id))
+        if view == "report":
+            from src.evolution.cli import report
+            from src.evolution.journal import read
+
+            output = report(read(case_id))
+        else:
+            output = render(history(view, case_id))
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid evaluation history.") from exc
     return "".join(c if c.isprintable() or c == "\n" else "?" for c in output)[:64000]

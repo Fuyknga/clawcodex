@@ -21,31 +21,51 @@ def _ask(request: dict) -> bool:
     if (not sys.stdin.isatty() or request.get("subtype") != "can_use_tool"
             or request.get("tool_name") not in TOOLS):
         return False
-    details = {key: request.get(key) for key in ("tool_name", "input", "warning")}
-    print(json.dumps(details, ensure_ascii=True), file=sys.stderr)
+
+    def show(text: str) -> str:
+        # Keep code legible but never interpret terminal control sequences.
+        return "".join(c if c.isprintable() or c == "\n" else ascii(c)[1:-1] for c in text)
+
+    print(f"\n[{request['tool_name']}] Review this call", file=sys.stderr)
+    for key, value in (request.get("input") or {}).items():
+        value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        print(f"  {show(key)}: {show(value).replace(chr(10), chr(10) + '    ')}", file=sys.stderr)
+    if request.get("warning"):
+        print(show(str(request["warning"])), file=sys.stderr)
     print("Allow this tool call once? [y/N] ", file=sys.stderr, end="", flush=True)
     return sys.stdin.readline().strip().lower() in {"y", "yes"}
 
 
-async def _turn(workspace: Path, prompt: str, settings: dict) -> dict:
+async def _turn(workspace: Path, prompt: str, settings: dict, *, static_swe: bool = False) -> dict:
     from src.server.agent_server import AgentServerConfig, make_spawn_agent
 
+    tools = TOOLS
+    source = None
+    if static_swe:
+        from .swe_worker import STATIC_TOOLS, _install_static_tools
+
+        tools = STATIC_TOOLS
+        source = _install_static_tools(workspace)
+        prompt = source.instructions() + prompt
     config = AgentServerConfig(
         provider_name=settings["provider"], model=settings["model"],
         max_turns=settings["max_turns"], permission_mode="default",
-        allowed_tools=TOOLS, evaluation=True,
+        allowed_tools=tools, evaluation=True, evaluation_policy=settings.get("policy", "base"),
     )
     session_id = "eval-" + uuid4().hex
     agent = await make_spawn_agent(config)(session_id, str(workspace), "default")
-    report = {"session_id": session_id, "status": "error"}
+    report = {"session_id": session_id, "status": "error", "approvals": 0, "denials": 0}
     try:
+        if source is not None and not source.ready:
+            return {**report, "reason": "static_registry_unavailable"}
         await agent.send_to_agent({"type": "user", "message": {"role": "user", "content": prompt}})
         async for event in agent.messages_from_agent():
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
-                report.update({k: event.get(k) for k in ("model", "provider", "permission_mode")})
+                report.update({k: event.get(k) for k in ("model", "provider", "permission_mode", "injected_sha256")})
             elif kind == "control_request":
-                allowed = _ask(event.get("request", {}))
+                allowed = not static_swe and _ask(event.get("request", {}))
+                report["approvals" if allowed else "denials"] += 1
                 await agent.send_to_agent({"type": "control_response", "response": {
                     "request_id": event["request_id"], "subtype": "success",
                     "response": {"behavior": "allow" if allowed else "deny"},
@@ -79,11 +99,12 @@ async def _turn(workspace: Path, prompt: str, settings: dict) -> dict:
 def _worker() -> None:
     root = Path.cwd().parent
     request = json.loads((root / "request.json").read_text(encoding="utf-8"))
-    report = asyncio.run(_turn(Path.cwd(), request["prompt"], request["settings"]))
+    report = asyncio.run(_turn(Path.cwd(), request["prompt"], request["settings"],
+                               static_swe=sys.argv[2:] == ["--static-swe"]))
     write_json(root / "reply.json", report)
 
 
-def run_agent(workspace: Path, prompt: str, settings: dict) -> dict:
+def run_agent(workspace: Path, prompt: str, settings: dict, *, _static_swe: bool = False) -> dict:
     """The parent keeps the verifier outside the worker directory until exit."""
     root = workspace.parent
     write_json(root / "request.json", {"prompt": prompt, "settings": settings})
@@ -91,6 +112,8 @@ def run_agent(workspace: Path, prompt: str, settings: dict) -> dict:
     # in the fixture. A fresh interpreter also isolates agent-loop globals.
     code = "import sys; sys.path.insert(0, sys.argv[1])\n" + _WORKER_ENTRY
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", "-c", code, str(Path(__file__).resolve().parents[2])]
+    if _static_swe:
+        cmd.append("--static-swe")
     env = os.environ.copy()
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "CLAWCODEX_EVAL_DIR"):
         env.pop(name, None)

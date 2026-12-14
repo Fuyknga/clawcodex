@@ -1,0 +1,6 @@
+{
+  "dev": ["lab-display", "lab-dispatch", "lab-receipt"],
+  "validation": ["lab-meter", "lab-stock"],
+  "regression": ["lab-orders"],
+  "holdout": ["lab-seats", "lab-notify"]
+}

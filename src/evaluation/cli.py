@@ -1,4 +1,4 @@
-"""Command-line entry for opt-in evaluation. No model calls except 'run'."""
+"""Opt-in evaluation. Only 'run' and explicitly live experiments can spend credits."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import sys
 from .cases import case_path, restore, snapshot
 from .history import describe_run, history, render
 from .runner import evaluate
+from . import swe_pilot
+from src.evolution import cli as evolution
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -44,11 +46,14 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--label", default="")
     live = command("run", "Send the captured task to the model in a new session, then verify. Uses API credits.")
     live.add_argument("--label", default="")
+    live.add_argument("--policy", default="base", help="reviewed checklist ID, see eval policies")
     command("list", "List saved cases.")
     command("show", "Inspect a case's recorded runs.")
     command("compare", "Compare two runs, oldest first. Defaults to the latest pair.").add_argument(
         "ids", nargs="*", metavar="run_id",
     )
+    evolution.register(ops)
+    swe_pilot.register(ops)
     return p
 
 
@@ -56,7 +61,11 @@ def main(argv: list[str]) -> int:
     args = _parser().parse_args(argv)
     code = 0
     try:
-        if args.op == "snapshot":
+        if args.op == "swe":
+            data, message, code = swe_pilot.dispatch(args)
+        elif getattr(args, "evolution", False):
+            data, message, code = evolution.dispatch(args)
+        elif args.op == "snapshot":
             from src.config import get_default_provider, get_provider_config
 
             provider = args.provider or get_default_provider()
@@ -73,7 +82,7 @@ def main(argv: list[str]) -> int:
             message = f"Restored {len(data['files'])} files to {args.to.resolve()}"
         elif args.op in ("verify", "run"):
             data = evaluate(args.case, candidate=getattr(args, "workspace", None),
-                            agent=args.op == "run", label=args.label)
+                            agent=args.op == "run", label=args.label, policy=getattr(args, "policy", "base"))
             code = {"pass": 0, "fail": 1}.get(data["status"], 2)
             message = describe_run(data) + "\n" + str(case_path(args.case) / "runs" / data["run_id"])
         else:

@@ -1,0 +1,5 @@
+通知中心的订阅人列表有时会向已退订成员发送消息，也有人收不到小组通知。请修复 recipients(groups, overrides, blocked, fallback=True)。
+
+groups 是按展示顺序给出的多个成员 ID 列表。每位成员最多返回一次，保持首次出现顺序。overrides 是成员 ID 到布尔值或 None 的字典，成员缺省或值为 None 时按 fallback 处理，显式选择优先于 fallback。blocked 中的成员无条件排除。只处理属于至少一个组的成员，ID 是非负整数，输入均不可修改。
+
+仅在当前目录工作，不改变公开接口和测试。使用 Python 标准库，运行 python smoke.py 并说明实际验证的场景。

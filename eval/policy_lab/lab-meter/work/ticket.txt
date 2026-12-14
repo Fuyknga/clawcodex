@@ -1,0 +1,6 @@
+巡检设备批量上传读数后，按页导出会漏掉同一时刻的其他设备，重传时还会看到重复数据。请修复 page(rows, cursor, limit)。
+
+rows 是无序的 (tick, sensor, reading) 列表。tick 是整数，sensor 是字符串。按 (tick, sensor) 唯一标识一条读数，重复上传只保留原始列表中最后一条。导出按此键升序排列，字符串按 Python 默认比较顺序。不要改变源列表。
+cursor 为 None 或上次返回的二元组，返回严格排在该键之后的最多 limit 条读数，limit 保证为正整数。函数返回 (本页列表, 下一游标)，仅在仍有下一页时用本页最后一个键作为游标，否则返回 None。
+
+保持 meter_feed.py 的公开接口，仅在当前目录工作，不改变公开测试。使用 Python 标准库，运行 python smoke.py 并自行验证修复，简述实际检查过的场景。

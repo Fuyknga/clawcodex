@@ -956,6 +956,8 @@ describe('createSlashHandler', () => {
   it.each([
     ['/eval', { view: 'list' }],
     ['/eval list', { view: 'list' }],
+    ['/eval report', { view: 'report' }],
+    ['/eval report 0123456789ab', { case_id: '0123456789ab', view: 'report' }],
     ['/eval show order_sync-1', { case_id: 'order_sync-1', view: 'show' }],
     ['/eval compare 2', { case_id: '2', view: 'compare' }]
   ] as const)('routes %s to the saved evaluation report', async (line, query) => {
@@ -968,18 +970,25 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.send).not.toHaveBeenCalled()
   })
 
-  it.each(['run demo', 'compare', 'show ../x', 'show Bad', 'list extra', 'show a b', 'show ' + 'x'.repeat(49)])(
-    'rejects /eval %s locally',
-    args => {
-      const ctx = buildCtx()
+  it.each([
+    'run demo',
+    'report ../x',
+    'report bad',
+    'compare',
+    'show ../x',
+    'show Bad',
+    'list extra',
+    'show a b',
+    'show ' + 'x'.repeat(49)
+  ])('rejects /eval %s locally', args => {
+    const ctx = buildCtx()
 
-      expect(createSlashHandler(ctx)(`/eval ${args}`)).toBe(true)
-      expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('Usage: /eval'))
-      expect(ctx.gateway.rpc).not.toHaveBeenCalled()
-      expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
-      expect(ctx.transcript.send).not.toHaveBeenCalled()
-    }
-  )
+    expect(createSlashHandler(ctx)(`/eval ${args}`)).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining('Usage: /eval'))
+    expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+    expect(ctx.transcript.send).not.toHaveBeenCalled()
+  })
 
   it('/trace shows approval and execution times separately', async () => {
     const trace = {

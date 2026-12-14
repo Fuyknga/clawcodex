@@ -605,6 +605,7 @@ def build_full_system_prompt(
 
 def build_full_system_prompt_blocks(
     *,
+    include_memory: bool = True,
     cwd: str | None = None,
     tools: list[Any] | None = None,
     tool_registry: Any | None = None,
@@ -651,7 +652,7 @@ def build_full_system_prompt_blocks(
                 has_auto_mem_path_override,
                 load_memory_prompt,
             )
-            if has_auto_mem_path_override():
+            if include_memory and has_auto_mem_path_override():
                 memory_prompt = load_memory_prompt()
                 if memory_prompt:
                     base += "\n\n" + memory_prompt
@@ -693,10 +694,11 @@ def build_full_system_prompt_blocks(
     env_section = _build_env_section(cwd, use_cache)
     if env_section:
         sections.append(env_section)
-    sections.extend(_build_memory_sections())
-    memory_store_section = _build_memory_store_section()
-    if memory_store_section:
-        sections.append(memory_store_section)
+    if include_memory:
+        sections.extend(_build_memory_sections())
+        memory_store_section = _build_memory_store_section()
+        if memory_store_section:
+            sections.append(memory_store_section)
     mcp_section = _build_mcp_section(mcp_servers, use_cache)
     if mcp_section:
         sections.append(mcp_section)

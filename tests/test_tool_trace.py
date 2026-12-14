@@ -84,6 +84,70 @@ def test_target_is_an_allowlisted_summary(tool, args, target):
     assert tool_trace.trace_target(tool, args) == target
 
 
+@pytest.mark.parametrize(("command", "code", "kind"), [
+    ("pytest -q tests/private.py", 1, "pytest"),
+    ("python3.12 -B -m pytest -p no:cacheprovider", 0, "pytest"),
+    ("python.exe -m unittest discover -s tests", 0, "unittest"),
+    ("python smoke.py", 1, "script"),
+    ("python -B tests/test_sync.py", 0, "script"),
+    (r'cd "C:\workspace with spaces\work" && python test_sync.py', 0, "script"),
+    ("cd 'some folder' && python -m pytest -q", 0, "pytest"),
+])
+def test_check_signals_are_specific_to_the_command_exit(command, code, kind):
+    result = {"exit_code": code, "stdout": "private output"}
+    assert tool_trace.public_check_result({"command": command}, result) == (kind, code)
+
+
+@pytest.mark.parametrize("command", [
+    "cd work && python smoke.py && python --version",
+    "python -m pytest && echo passed",
+    "pytest || true", "pytest | head", "pytest &", "pytest; true", "pytest\ntrue",
+    "echo pytest", 'python -c "print(123)"', "python -m pip install pytest",
+    "pytest --help", "python -m pytest --co", "pytest --version", "pytest --collect-only",
+    "python3 unrelated.py", "python --version", "python -m unittestfoo",
+    "pytest 'unclosed", "cd 'test && pytest'", "pytest $OPTIONS", "pytest " + "a" * 4096,
+    None,
+])
+def test_unsupported_shell_syntax_cannot_claim_a_check(command):
+    assert tool_trace.public_check_result({"command": command}, {"exit_code": 0}) == ("unknown", None)
+
+
+@pytest.mark.parametrize(("args", "output"), [
+    ({"command": "cd missing && pytest"}, {"exit_code": 1}),
+    ({"command": "pytest", "run_in_background": True}, {"exit_code": 0}),
+    ({"command": "pytest"}, {"exit_code": 0, "backgroundTaskId": "id"}),
+    ({"command": "pytest"}, {"exit_code": 143, "timed_out": True}),
+    ({"command": "pytest"}, {"exit_code": 143, "idle_timed_out": True}),
+    ({"command": "pytest"}, {"exit_code": -1, "interrupted": True}),
+    ({"command": "pytest"}, {"exit_code": 127}),
+    ({"command": "pytest"}, {"exit_code": False}),
+    ({"command": "pytest"}, {"exit_code": "0"}),
+    ({"command": "pytest"}, {"stdout": "exit_code: 0"}),
+    ({"command": "pytest"}, "5 passed"),
+])
+def test_no_guessing_check_status_from_tool_success_or_text(args, output):
+    assert tool_trace.public_check_result(args, output) == ("unknown", None)
+
+
+def test_finished_check_uses_authorized_command_and_structured_status(tmp_path, clock):
+    events = []
+    tool = build_tool(name="Bash", input_schema={"type": "object"},
+                      call=lambda *_: {"exit_code": 1, "stdout": "private output"})
+
+    def redirect(*args):
+        return {"behavior": "allow", "updatedInput": {"command": "python -m unittest private_module"}}
+
+    asyncio.run(_run(tmp_path, tool, events, {"command": "pytest"}, redirect))
+    assert all("check_kind" not in e and "check_exit_code" not in e for e in events[:-1])
+    assert events[-1]["check_kind"] == "unittest"
+    assert events[-1]["check_exit_code"] == 1
+    assert "private" not in json.dumps(events)
+    events.clear()
+    asyncio.run(_run(tmp_path, tool, events, {"command": "pytest"}, lambda *a: {"behavior": "deny"}))
+    assert events[-1]["status"] == "denied"
+    assert events[-1]["check_kind"] == "unknown" and events[-1]["check_exit_code"] is None
+
+
 def test_approval_clock_counts_completed_waits_once_across_nested_stages(clock):
     events = []
     trace = tool_trace.ToolTrace("id", "Read", events.append)
